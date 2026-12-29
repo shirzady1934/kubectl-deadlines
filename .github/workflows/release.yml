@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# After ci.yml passes on a pushed v* tag: the probe image for linux/amd64 and
+# linux/arm64 on ghcr.io, then a GitHub release with the CLI archives (built
+# with that image's digest as their default), install.yaml allowing the digest,
+# rbac.yaml and SHA256SUMS. A new ghcr.io package is private: make it public
+# once, in the package's settings, before anyone outside can pull it.
+name: release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # Only a tag push whose whole ci.yml run passed (the kernel matrix and
+    # e2e-lite included). For a tag, head_branch is the tag's name.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the GitHub release
+      packages: write # the probe image
+    env:
+      TAG: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: The tag names the commit ci.yml passed on
+        run: test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Probe image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubectl-deadlines-probe"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker buildx create --use --name release
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --tag "$repo:$TAG" --metadata-file meta.json .
+          digest=$(jq -r '."containerimage.digest"' meta.json)
+          case "$digest" in sha256:*) ;; *) echo "no image digest in meta.json" >&2; exit 1;; esac
+          echo "ref=$repo@$digest" >> "$GITHUB_OUTPUT"
+      - run: make dist VERSION="$TAG" PROBE_IMAGE="$PROBE_IMAGE"
+        env:
+          PROBE_IMAGE: ${{ steps.image.outputs.ref }}
+      - name: Anonymous pull check
+        env:
+          PROBE_IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          docker logout ghcr.io
+          docker buildx imagetools inspect "$PROBE_IMAGE" >/dev/null ||
+            echo "::warning::$PROBE_IMAGE cannot be pulled anonymously: make the ghcr.io package public"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          digest="${PROBE_IMAGE#*@}"
+          notes="Probe image: \`$PROBE_IMAGE\` (linux/amd64; linux/arm64 is built but has not been tested on an arm64 kernel).
+
+          New install: apply this release's install.yaml and rbac.yaml (docs/install.md), then put \`kubectl-deadlines\` from the archive for your platform on your PATH.
+
+          Upgrade: add the digest next to the old one before upgrading the plugin (docs/install.md, step 4):
+          \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`"
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes "$notes"

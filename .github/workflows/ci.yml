@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# test: the unit tests and check-bpf. e2e-lite: the probe against real traffic
-# on the runner's kernel. load: in a little-vm-helper VM per x86-64 kernel of
-# the support matrix (docs/design.md, "Verification"), hack/loadcheck.go loads
-# and attaches the probe and fails when a program nears the verifier's limit.
-# 7.2 is the newest kernel lvh has an image for. arm64 and the lockdown kernel
-# are not in this matrix.
+# test: the unit tests, check-bpf, and the release build for every platform.
+# e2e-lite: the probe against real traffic on the runner's kernel. load: in a
+# little-vm-helper VM per x86-64 kernel of the support matrix (docs/design.md,
+# "Verification"), hack/loadcheck.go loads and attaches the probe and fails
+# when a program nears the verifier's limit. 7.2 is the newest kernel lvh has
+# an image for. arm64 and the lockdown kernel are not in this matrix.
 name: ci
 
 on:
@@ -24,6 +24,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test check-bpf
+      # The CLI is released for macOS and Windows too (make dist), the probe
+      # for linux/arm64.
+      - run: GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOARCH=arm64 go vet ./...
+      - run: make dist VERSION=ci PROBE_IMAGE=example.invalid/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
   load:
     runs-on: ubuntu-latest

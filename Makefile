@@ -2,8 +2,14 @@
 GO ?= go
 IMAGE ?= kubectl-deadlines-probe:dev
 BIN := bin
+# Release builds: the version, and the probe image the CLI uses by default
+# (ref@sha256:…; make dist also writes its digest into dist/install.yaml).
+VERSION ?= dev
+PROBE_IMAGE ?=
+LDFLAGS := -X main.version=$(VERSION) -X main.defaultImage=$(PROBE_IMAGE)
+PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: all generate build test check-bpf e2e-lite image clean
+.PHONY: all generate build test check-bpf e2e-lite image dist clean
 
 all: generate build test check-bpf
 
@@ -11,7 +17,7 @@ generate:
 	$(GO) generate ./internal/bpfobj
 
 build:
-	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN)/kubectl-deadlines ./cmd/kubectl-deadlines
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/kubectl-deadlines ./cmd/kubectl-deadlines
 	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN)/probe ./cmd/probe
 
 test:
@@ -32,5 +38,28 @@ e2e-lite: build
 image:
 	docker build -t $(IMAGE) .
 
+# The release files in dist/: a CLI archive per platform (the binary, LICENSE,
+# README.md), install.yaml allowing PROBE_IMAGE's digest under the key
+# $(VERSION) (so a later release's digest is added next to it, not over it),
+# rbac.yaml, SHA256SUMS.
+DIGEST = $(lastword $(subst @, ,$(PROBE_IMAGE)))
+dist:
+	@case "$(PROBE_IMAGE)" in *@sha256:*) ;; *) echo "PROBE_IMAGE must be ref@sha256:..." >&2; exit 1;; esac
+	rm -rf dist
+	mkdir -p dist/stage
+	set -e; for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
+		name=kubectl-deadlines_$(VERSION)_$${os}_$${arch}; mkdir -p dist/stage/$$name; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" \
+			-o dist/stage/$$name/kubectl-deadlines$$ext ./cmd/kubectl-deadlines; \
+		cp LICENSE README.md dist/stage/$$name/; \
+		tar -C dist/stage -czf dist/$$name.tar.gz $$name; \
+	done
+	rm -rf dist/stage
+	sed 's|^  current: "sha256:REPLACE_WITH_THE_RELEASE_DIGEST"$$|  $(VERSION): "$(DIGEST)"|' deploy/install.yaml > dist/install.yaml
+	grep -q '^  $(VERSION): "$(DIGEST)"$$' dist/install.yaml
+	cp deploy/rbac.yaml dist/
+	cd dist && if command -v sha256sum >/dev/null; then sha256sum * ; else shasum -a 256 * ; fi > SHA256SUMS
+
 clean:
-	rm -rf $(BIN)
+	rm -rf $(BIN) dist

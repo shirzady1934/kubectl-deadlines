@@ -1,0 +1,8 @@
+# The probe image needs only the Go module: keep history, session files and
+# build output out of the build context.
+.git
+.github
+bin
+dist
+*.kd
+test/e2e

@@ -538,7 +538,8 @@ the probe says that the function's trampoline is full; the node is reported unco
 - **Kernel matrix** (little-vm-helper): 5.15, 6.1, 6.6, 6.12, 6.18, newest 7.x on x86-64; 6.1, 6.12, newest 7.x on
   arm64; one x86-64 kernel booted with `lockdown=confidentiality`. `.github/workflows/ci.yml` runs the x86-64 ones
   (`hack/loadcheck.go`: load, attach, and the verifier's instruction count per program, failing above 80% of its 1M
-  limit; 7.2 is the newest kernel little-vm-helper has an image for); arm64 and the lockdown kernel are run by hand.
+  limit; 7.2 is the newest kernel little-vm-helper has an image for); arm64 and the lockdown kernel are run by hand,
+  and arm64 has not been run yet.
 - **Overhead**: wrk against nginx with and without the probe, plus a receive-heavy case (the `tcp_recvmsg` hooks
   return after one storage lookup once a connection's protocol is decided, and an adopted connection is peeked at
   most once per request until it is decided or has had eight tries, then the server once per reply until a reply

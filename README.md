@@ -31,6 +31,13 @@ Findings:
       3.0% of requests outlive their caller; callee's first reaction a median 2.00s after the caller left
 ```
 
+## Install
+
+From a [release](https://github.com/shirzady1934/kubectl-deadlines/releases): put `kubectl-deadlines` from the archive
+for your platform (Linux, macOS, Windows) on your `PATH`, so `kubectl deadlines` finds it, and apply that release's
+`install.yaml`, which allows its probe image, and `rbac.yaml` (`docs/install.md`). Each release lists the probe image
+digest the plugin uses by default, and `SHA256SUMS` for the archives.
+
 ## Commands
 
 | Command | Writes to the cluster |
@@ -44,9 +51,10 @@ Findings:
 ## Requirements
 
 - Kubernetes ≥ 1.30; `deploy/install.yaml` and `deploy/rbac.yaml` applied (`docs/install.md`, `docs/rbac.md`).
-- Linux nodes with BTF: x86-64 ≥ 5.15, arm64 ≥ 6.0. Kernel lockdown (`confidentiality`) is fine: the probe never reads
-  kernel memory through `bpf_probe_read_kernel` (`make check-bpf` enforces it). CI (`.github/workflows/ci.yml`) loads
-  the probe on x86-64 5.15, 6.1, 6.6, 6.12, 6.18 and 7.2 (little-vm-helper's newest); arm64 is checked by hand.
+- Linux nodes with BTF: x86-64 ≥ 5.15; arm64 ≥ 6.0, not tested yet (the image is built for it, but the probe has not
+  been loaded on an arm64 kernel). Kernel lockdown (`confidentiality`) is fine: the probe never reads kernel memory
+  through `bpf_probe_read_kernel` (`make check-bpf` enforces it). CI (`.github/workflows/ci.yml`) loads the probe on
+  x86-64 5.15, 6.1, 6.6, 6.12, 6.18 and 7.2 (little-vm-helper's newest).
 - What it costs: each probe requests 100m CPU and 768Mi memory (its eBPF maps' worst case is about 207 MiB), and
   sends at most 2 MiB of log per minute (`--max-total-rate` caps the total). The CLI's identity watches of Pods,
   EndpointSlices, Services and Nodes are cluster-wide: on a large cluster they are its main memory and API cost.
@@ -66,7 +74,11 @@ make generate   # bpf2go: needs clang
 make build test check-bpf
 make e2e-lite   # the probe against real traffic on this machine's kernel, in a privileged container
 make image
+make dist VERSION=v1.2.3 PROBE_IMAGE=<ref@sha256:…>   # release archives and install.yaml, as the release workflow does
 ```
+
+Pushing a `v*` tag runs `.github/workflows/ci.yml` on it, and when that passes, `.github/workflows/release.yml`: the
+probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release.
 
 ## License
 
