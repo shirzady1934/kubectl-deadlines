@@ -66,8 +66,8 @@ You need Kubernetes 1.30 or later, and cluster-admin once, to install the namesp
 that, running sessions needs only the role in `rbac.yaml`. Check the node requirements below first.
 
 **1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/), add this repository
-as a plugin index once, then install from it. `kubectl krew upgrade deadlines` gets later releases, once the
-cluster-admin has added the new release's image digest (`docs/install.md`, step 4): until then its probes are refused.
+as a plugin index once, then install from it. `kubectl krew upgrade deadlines` gets later releases; a cluster-admin
+then runs the new release's `kubectl deadlines install` (step 2): until then the new plugin's probes are refused.
 
 ```sh
 kubectl krew index add deadlines https://github.com/shirzady1934/kubectl-deadlines.git
