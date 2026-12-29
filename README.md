@@ -99,26 +99,19 @@ On Windows, download `kubectl-deadlines_<version>_windows_amd64.tar.gz` and `SHA
 `kubectl-deadlines.exe` on your `PATH`. On macOS, an archive downloaded with a browser instead of `curl` is
 quarantined: run `xattr -d com.apple.quarantine kubectl-deadlines` once.
 
-**2. The cluster side**, once per cluster, as cluster-admin, with the same version as the plugin:
+**2. The cluster side**, once per cluster, by a cluster-admin with the plugin: it applies the `kubectl-deadlines`
+namespace, two admission policies that allow only this release's probe image to run there, and the
+`kubectl-deadlines-user` roles, and binds the roles to the group (or `--bind-user`) that will run sessions. Grant them
+only to people you would trust with node root on the observed nodes (`docs/rbac.md` says why):
 
 ```sh
-VERSION=v0.1.0
-BASE=https://github.com/shirzady1934/kubectl-deadlines/releases/download/$VERSION
-kubectl apply -f "$BASE/install.yaml"
-kubectl apply -f "$BASE/rbac.yaml"
+kubectl deadlines install --bind-group your-group
 ```
 
-`install.yaml` creates the `kubectl-deadlines` namespace and two admission policies, which allow only this release's
-probe image to run there; `rbac.yaml` creates the `kubectl-deadlines-user` roles. Then give the roles to the people
-who will run sessions: set `GROUP` to their group instead of `your-group` (or use `--user=` instead of `--group=`).
-Grant them only to people you would trust with node root on the observed nodes (`docs/rbac.md` says why):
-
-```sh
-GROUP=your-group
-kubectl create clusterrolebinding kubectl-deadlines-user --clusterrole=kubectl-deadlines-user --group="$GROUP"
-kubectl -n kube-node-lease create rolebinding kubectl-deadlines-user --role=kubectl-deadlines-user --group="$GROUP"
-kubectl -n kubectl-deadlines create rolebinding kubectl-deadlines-user --role=kubectl-deadlines-user --group="$GROUP"
-```
+Running it again with another `--bind-group` adds that group; nobody loses access. `--print` writes the manifests
+instead, for review or GitOps (use one of the two, not both); `--dry-run` sends them to the API server as a dry run.
+After a plugin upgrade, run it again: the new release's image is allowed next to the earlier one, so plugins not yet
+upgraded keep working.
 
 **3. A first session:**
 
@@ -129,23 +122,18 @@ kubectl deadlines observe -n my-namespace --for 5m
 It prints the plan (which nodes get a probe, and what leaves them) and asks before it starts. The probe image is
 pulled from ghcr.io, by the digest `kubectl deadlines version` prints. If your nodes pull from a mirror, copy the
 whole multi-platform image with a tool that keeps its digest, such as `crane copy` or `skopeo copy --all
---preserve-digests`, and pass it as `--image <mirror>/kubectl-deadlines-probe@sha256:<that digest>`: `install.yaml`
-already allows that digest. `docker pull` and `docker push` copy one platform only, under another digest, which
-`install.yaml` does not allow.
+--preserve-digests`, and pass it as `--image <mirror>/kubectl-deadlines-probe@sha256:<that digest>`: the install
+already allows that digest. `docker pull` and `docker push` copy one platform only, under another digest, which the
+install does not allow.
 
 Upgrades, mutating webhooks and other namespaces: `docs/install.md`.
 
-**Uninstall**, with the version that was installed: first the finished probe Jobs of every machine, then what the
-install created. Deleting the `kubectl-deadlines` namespace also stops any running probe and removes the role binding
-in it.
+**Uninstall**, by a cluster-admin: first the finished probe Jobs of every machine, then the namespace (with any
+running probe), the policies, the roles and the bindings `install` made.
 
 ```sh
-VERSION=v0.1.0
-BASE=https://github.com/shirzady1934/kubectl-deadlines/releases/download/$VERSION
 kubectl deadlines cleanup --all
-kubectl delete -f "$BASE/rbac.yaml" -f "$BASE/install.yaml"
-kubectl delete clusterrolebinding kubectl-deadlines-user
-kubectl -n kube-node-lease delete rolebinding kubectl-deadlines-user
+kubectl deadlines uninstall
 ```
 
 ## Commands
@@ -155,6 +143,8 @@ kubectl -n kube-node-lease delete rolebinding kubectl-deadlines-user
 | `observe -n ns… \| -A [-l sel] [--for 10m] [--port p]… [--yes]` | one probe Job per node that runs an observed pod |
 | `observe --from kd-<id>.kd` | nothing: rebuilds the report from the session file |
 | `cleanup [--session id] [--all] [--dry-run]` | deletes finished probe Jobs (by default only this machine's) |
+| `install [--bind-group g]… [--bind-user u]… [--print]` | the cluster side, as cluster-admin (Install above) |
+| `uninstall [--dry-run]` | deletes what `install` made, with any running probe |
 
 `-o table|json|dot` picks the report format. Ctrl-C ends a session early and still reports what arrived.
 

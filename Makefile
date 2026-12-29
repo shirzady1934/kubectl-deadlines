@@ -56,8 +56,7 @@ dist:
 		tar -C dist/stage -czf dist/$$name.tar.gz $$name; \
 	done
 	rm -rf dist/stage
-	sed 's|^  current: "sha256:REPLACE_WITH_THE_RELEASE_DIGEST"$$|  $(VERSION): "$(DIGEST)"|' deploy/install.yaml > dist/install.yaml
-	grep -q '^  $(VERSION): "$(DIGEST)"$$' dist/install.yaml
+	$(GO) run ./hack/installyaml -version $(VERSION) -digest $(DIGEST) > dist/install.yaml
 	cp deploy/rbac.yaml dist/
 	# SHA256SUMS is written twice: first for the archives, which the Krew
 	# manifest is made from, then again to cover the manifest as well. Each

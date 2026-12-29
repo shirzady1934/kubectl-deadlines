@@ -59,7 +59,7 @@ func Preflight(ctx context.Context, cs kubernetes.Interface, toolNS string, job 
 			if a.ns != "" {
 				where = "in " + a.ns
 			}
-			problems = append(problems, fmt.Sprintf("missing permission: %s %s %s (docs/rbac.md)", a.verb, res, where))
+			problems = append(problems, fmt.Sprintf("missing permission: %s %s %s (a cluster-admin can grant it with kubectl deadlines install --bind-user or --bind-group; docs/rbac.md)", a.verb, res, where))
 		}
 	}
 	if len(problems) > 0 {
@@ -67,7 +67,7 @@ func Preflight(ctx context.Context, cs kubernetes.Interface, toolNS string, job 
 	}
 	ns, err := cs.CoreV1().Namespaces().Get(ctx, toolNS, metav1.GetOptions{})
 	if err != nil {
-		return 0, nil, fmt.Errorf("tool namespace %q: %w (install deploy/install.yaml)", toolNS, err)
+		return 0, nil, fmt.Errorf("tool namespace %q: %w (run kubectl deadlines install as cluster-admin)", toolNS, err)
 	}
 	if lvl := ns.Labels["pod-security.kubernetes.io/enforce"]; lvl != "" && lvl != "privileged" {
 		problems = append(problems, fmt.Sprintf("namespace %s enforces Pod Security %q; probes need privileged", toolNS, lvl))

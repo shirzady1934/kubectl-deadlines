@@ -87,11 +87,10 @@ spec:
     their caller left, the callers' inferred timeouts, timeout inversions
     and budget violations, per caller and callee.
   caveats: |
-    A cluster-admin applies the release's install.yaml and rbac.yaml once,
-    and binds the kubectl-deadlines-user roles to the people who run
-    sessions: %s#install
-    Before an upgrade, the cluster-admin adds the new release's image digest
-    (docs/install.md, step 4): until then its probes are refused.
+    Once per cluster, a cluster-admin runs
+      kubectl deadlines install --bind-group <the group that runs sessions>
+    and runs it again after each upgrade, before the new plugin's sessions:
+    until then its probes are refused (%s#install).
   platforms:
 %s`, version, repo, repo, platforms.String()), nil
 }

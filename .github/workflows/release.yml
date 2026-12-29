@@ -73,9 +73,9 @@ jobs:
           digest="${PROBE_IMAGE#*@}"
           notes="Probe image: \`$PROBE_IMAGE\` (linux/amd64; linux/arm64 is built but has not been tested on an arm64 kernel).
 
-          New install: apply this release's install.yaml and rbac.yaml (docs/install.md), then put \`kubectl-deadlines\` from the archive for your platform on your PATH.
+          New install: put \`kubectl-deadlines\` from the archive for your platform on your PATH (or use Krew), then a cluster-admin runs \`kubectl deadlines install --bind-group <group>\` (README, Install). install.yaml and rbac.yaml are the same manifests, for GitOps.
 
-          Upgrade: add the digest next to the old one before upgrading the plugin (docs/install.md, step 4):
+          Upgrade: a cluster-admin runs \`kubectl deadlines install\` with the new plugin (it keeps the old digest allowed), or adds the digest by hand (docs/install.md, step 4):
           \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`
 
           Krew: deadlines.yaml is this release's Krew manifest; it reaches Krew users once it is committed as plugins/deadlines.yaml."

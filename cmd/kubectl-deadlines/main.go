@@ -33,9 +33,9 @@ func main() {
 	pf := root.PersistentFlags()
 	g.flags.AddFlags(pf)
 	pf.StringVarP(&g.output, "output", "o", "table", "report format: table, json or dot")
-	pf.StringVar(&g.toolNS, "tool-namespace", "kubectl-deadlines", "namespace the probe Jobs run in (see deploy/install.yaml)")
+	pf.StringVar(&g.toolNS, "tool-namespace", "kubectl-deadlines", "namespace the probe Jobs run in (made by install)")
 	pf.StringVar(&g.image, "image", defaultImage, "probe image, by digest (ref@sha256:…)")
-	root.AddCommand(observeCmd(g), cleanupCmd(g), versionCmd())
+	root.AddCommand(observeCmd(g), cleanupCmd(g), installCmd(g), uninstallCmd(g), versionCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
