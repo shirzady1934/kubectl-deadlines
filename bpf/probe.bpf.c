@@ -885,6 +885,26 @@ done:
  * HTTP/2 frames (an h2c tunnel) matches: the decision waits for the reply's
  * status line (confirm_reply).
  */
+/*
+ * The request-line check as two global functions, which the verifier checks
+ * once each on their own. Inlined, the 512-byte scan was checked again from
+ * every state of the caller, and the rest of the check once per line end it
+ * found: over 70% of the send and receive programs' 1M-instruction limit.
+ */
+__noinline int line_end_in(struct line *l, __u32 n)
+{
+	if (!l)
+		return HTTP1_LINE;
+	return http1_line_end(l->b, n);
+}
+
+__noinline int request_line_in(struct line *l, __u32 n)
+{
+	if (!l)
+		return 0;
+	return http1_line_ok(l->b, n, line_end_in(l, n));
+}
+
 static __always_inline void redecide(struct skst *st, __u32 slot, void *ubuf, __u64 len)
 {
 	struct line *l = bpf_map_lookup_elem(&lines, &slot);
@@ -898,7 +918,7 @@ static __always_inline void redecide(struct skst *st, __u32 slot, void *ubuf, __
 		st->line_misses++;
 		return;
 	}
-	if (is_http1_request_line(l->b, n)) {
+	if (request_line_in(l, n)) {
 		/* not set_proto: proto_unknown already counts the socket */
 		st->proto = P_PLAIN;
 		st->reply_wait = 1;
