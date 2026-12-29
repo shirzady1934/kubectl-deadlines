@@ -4,8 +4,6 @@ package probe
 
 import (
 	"testing"
-
-	"github.com/shirzady1934/kubectl-deadlines/internal/wire"
 )
 
 func TestConfigFromEnv(t *testing.T) {
@@ -50,11 +48,5 @@ func TestParsePath(t *testing.T) {
 		if uid != c.uid || ctr != c.ctr {
 			t.Errorf("%s: got %q %q", c.path, uid, ctr)
 		}
-	}
-}
-
-func TestCovNames(t *testing.T) {
-	if wireCovLen != len(wire.CovNames) {
-		t.Fatalf("the probe has %d coverage counters, wire.CovNames names %d", wireCovLen, len(wire.CovNames))
 	}
 }

@@ -5,11 +5,32 @@ package probe
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Config is the probe's configuration, from env values set by the CLI.
+type Config struct {
+	Session      string
+	Node         string
+	CgroupRoot   string
+	CountStart   time.Time // wall clock, already corrected for this node's skew
+	End          time.Time
+	Period       time.Duration
+	MaxStorages  uint64
+	BudgetPerMin int // bytes per minute
+	// Pods: declared container ports per pod UID, and pods known to be out
+	// of scope (dropped first under the budget).
+	Ports      map[string][]uint16
+	OutOfScope map[string]bool
+	// Cluster CIDRs; peers outside them are folded to "external". Empty:
+	// no folding here (the CLI folds).
+	ClusterCIDRs []netip.Prefix
+	Out          io.Writer
+}
 
 // Env names the CLI sets on the probe container. The admission policy admits
 // env entries with literal values only (no valueFrom).

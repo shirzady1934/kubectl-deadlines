@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux
+
 // Command probe runs on one node: it loads the eBPF program, observes the
 // node's pods until the end time (or SIGTERM), and writes NDJSON to stdout.
 package main
