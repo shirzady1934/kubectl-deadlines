@@ -13,18 +13,17 @@ spec:
     their caller left, the callers' inferred timeouts, timeout inversions
     and budget violations, per caller and callee.
   caveats: |
-    A cluster-admin applies the release's install.yaml and rbac.yaml once,
-    and binds the kubectl-deadlines-user roles to the people who run
-    sessions: https://github.com/shirzady1934/kubectl-deadlines#install
-    Before an upgrade, the cluster-admin adds the new release's image digest
-    (docs/install.md, step 4): until then its probes are refused.
+    Once per cluster, a cluster-admin runs
+      kubectl deadlines install --bind-group <the group that runs sessions>
+    and runs it again after each upgrade, before the new plugin's sessions:
+    until then its probes are refused (https://github.com/shirzady1934/kubectl-deadlines#install).
   platforms:
   - selector:
       matchLabels:
         os: darwin
         arch: amd64
     uri: https://github.com/shirzady1934/kubectl-deadlines/releases/download/v0.1.0/kubectl-deadlines_v0.1.0_darwin_amd64.tar.gz
-    sha256: 5cce497f116188c29e9c0971e38bc30f7cf66d3b18ca9cfa36f1f45d2d07baaf
+    sha256: daacda93cbec99d7eb2f6806b9ab39a4245c613bdbca057d1b66f8c518538aa4
     files:
       - from: kubectl-deadlines_v0.1.0_darwin_amd64/kubectl-deadlines
         to: .
@@ -36,7 +35,7 @@ spec:
         os: darwin
         arch: arm64
     uri: https://github.com/shirzady1934/kubectl-deadlines/releases/download/v0.1.0/kubectl-deadlines_v0.1.0_darwin_arm64.tar.gz
-    sha256: 05e8cdd035e2d89fb8d3c8b843b198f99ed713a62722a42d33be6f46718a9a59
+    sha256: 50372e708ed2effc2cd4427a57b729f1809f2ccac2b2bd0dbe8fd8b79c4110c4
     files:
       - from: kubectl-deadlines_v0.1.0_darwin_arm64/kubectl-deadlines
         to: .
@@ -48,7 +47,7 @@ spec:
         os: linux
         arch: amd64
     uri: https://github.com/shirzady1934/kubectl-deadlines/releases/download/v0.1.0/kubectl-deadlines_v0.1.0_linux_amd64.tar.gz
-    sha256: 774685f724cac6d58e2b741e518eb1ff1f3c8fc7d3685ed6c185f6877c2df34d
+    sha256: 3edb16548eaa4d7cb57f8f9318dff49efb788d33a1a4eb14b9c0a07f97c786af
     files:
       - from: kubectl-deadlines_v0.1.0_linux_amd64/kubectl-deadlines
         to: .
@@ -60,7 +59,7 @@ spec:
         os: linux
         arch: arm64
     uri: https://github.com/shirzady1934/kubectl-deadlines/releases/download/v0.1.0/kubectl-deadlines_v0.1.0_linux_arm64.tar.gz
-    sha256: 22211da16ad5c2dcfbed7e6cc0cd063409d29447f2d69306a03ce34eba00e34f
+    sha256: 7225ba4098fc85749da5c54de05e77260db36acf28beb08fab5b2a311c9d0b93
     files:
       - from: kubectl-deadlines_v0.1.0_linux_arm64/kubectl-deadlines
         to: .
@@ -72,7 +71,7 @@ spec:
         os: windows
         arch: amd64
     uri: https://github.com/shirzady1934/kubectl-deadlines/releases/download/v0.1.0/kubectl-deadlines_v0.1.0_windows_amd64.tar.gz
-    sha256: 15aa57e4ed219d9da80b5c2ae9122569c1330cdcd21181b8bfb87c7a54286f95
+    sha256: 743c099d9817b803e46bc1b5f615a197b064b81b01245ab76d0b94983f12b341
     files:
       - from: kubectl-deadlines_v0.1.0_windows_amd64/kubectl-deadlines.exe
         to: .
