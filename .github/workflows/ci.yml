@@ -36,13 +36,15 @@ jobs:
       matrix:
         # Dated lvh "kind" image tags: the action finds the disk file by
         # stripping the date (kind_5.15.qcow2), which a "-main" tag lacks.
-        kernel:
-          - "5.15-20261215.093431"
-          - "6.1-20261215.093431"
-          - "6.6-20261215.093431"
-          - "6.12-20261215.093431"
-          - "6.18-20261215.093431"
-          - "7.2-20261215.093431"
+        # iovec: whether the kernel's verifier accepts ITER_IOVEC peeks
+        # (docs/design.md, "Protocol checks").
+        include:
+          - {kernel: "5.15-20261215.093431", iovec: "on"}
+          - {kernel: "6.1-20261215.093431", iovec: "on"}
+          - {kernel: "6.6-20261215.093431", iovec: "off"}
+          - {kernel: "6.12-20261215.093431", iovec: "off"}
+          - {kernel: "6.18-20261215.093431", iovec: "on"}
+          - {kernel: "7.2-20261215.093431", iovec: "on"}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -58,7 +60,7 @@ jobs:
           install-dependencies: "true"
           cmd: |
             uname -r
-            /host/bin/loadcheck
+            /host/bin/loadcheck -iovec ${{ matrix.iovec }}
 
   e2e-lite:
     runs-on: ubuntu-latest

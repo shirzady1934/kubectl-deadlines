@@ -83,15 +83,19 @@ type Line struct {
 	// that took one (0: none before it).
 	Since int64 `json:"since,omitempty"`
 	// Header fields.
-	Kernel      string   `json:"kernel,omitempty"`
-	RecvmsgArgs int      `json:"recvmsg_args,omitempty"`
-	AttachWall  int64    `json:"attach_wall,omitempty"`
-	TickNote    string   `json:"note,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	Cgroups     []Cgroup `json:"cgroups,omitempty"`
-	Hists       []Hist   `json:"hists,omitempty"`
-	Events      []Event  `json:"events,omitempty"`
-	Cov         []Cov    `json:"cov,omitempty"`
+	Kernel      string `json:"kernel,omitempty"`
+	RecvmsgArgs int    `json:"recvmsg_args,omitempty"`
+	// NoIovecPeeks: this kernel's verifier rejected ITER_IOVEC peeks (its
+	// first line), so sockets using iovec sends and reads stay "unknown"
+	// (docs/design.md).
+	NoIovecPeeks string   `json:"no_iovec_peeks,omitempty"`
+	AttachWall   int64    `json:"attach_wall,omitempty"`
+	TickNote     string   `json:"note,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Cgroups      []Cgroup `json:"cgroups,omitempty"`
+	Hists        []Hist   `json:"hists,omitempty"`
+	Events       []Event  `json:"events,omitempty"`
+	Cov          []Cov    `json:"cov,omitempty"`
 	// Budget is set once the byte budget has acted (docs/design.md).
 	Budget *Budget `json:"budget,omitempty"`
 	// Final fields.

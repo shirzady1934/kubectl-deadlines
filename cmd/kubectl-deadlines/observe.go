@@ -531,6 +531,10 @@ func (r *run) add(node string, skew time.Duration, l *wire.Line) {
 	if l.Error != "" {
 		fmt.Fprintf(r.stderr, "  %s: probe: %s\n", node, l.Error)
 	}
+	if l.Type == "header" && l.NoIovecPeeks != "" {
+		fmt.Fprintf(r.stderr, "  %s: this kernel's verifier refused iovec peeks: connections that send or read through an "+
+			"iovec (writev, sendmsg) stay \"unknown\"\n", node)
+	}
 	r.mu.Lock()
 	if b := l.Budget; b != nil && b.Step > 0 {
 		r.budgetSteps[node] = b

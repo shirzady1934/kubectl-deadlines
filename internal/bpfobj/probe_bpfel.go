@@ -35,8 +35,11 @@ type ProbeEvent struct {
 }
 
 type ProbeGather struct {
-	_ structs.HostLayout
-	B [4096]uint8
+	_       structs.HostLayout
+	B       [4096]uint8
+	AlpnP   uint32
+	AlpnEnd uint32
+	Res     int32
 }
 
 type ProbeHist struct {
@@ -151,6 +154,7 @@ const (
 	ProbeProgOnSendmsgEntry    = "on_sendmsg_entry"
 	ProbeProgOnSendmsgExit     = "on_sendmsg_exit"
 	ProbeProgOnSetState        = "on_set_state"
+	ProbeVarPeekIovec          = "peek_iovec"
 	ProbeVarUnusedEvent        = "unused_event"
 	ProbeVarUnusedHistKey      = "unused_hist_key"
 	ProbeVarUnusedListenKey    = "unused_listen_key"
@@ -244,6 +248,7 @@ type ProbeMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type ProbeVariableSpecs struct {
+	PeekIovec       *ebpf.VariableSpec `ebpf:"peek_iovec"`
 	UnusedEvent     *ebpf.VariableSpec `ebpf:"unused_event"`
 	UnusedHistKey   *ebpf.VariableSpec `ebpf:"unused_hist_key"`
 	UnusedListenKey *ebpf.VariableSpec `ebpf:"unused_listen_key"`
@@ -313,6 +318,7 @@ func (m *ProbeMaps) Close() error {
 //
 // It can be passed to LoadProbeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type ProbeVariables struct {
+	PeekIovec       *ebpf.Variable `ebpf:"peek_iovec"`
 	UnusedEvent     *ebpf.Variable `ebpf:"unused_event"`
 	UnusedHistKey   *ebpf.Variable `ebpf:"unused_hist_key"`
 	UnusedListenKey *ebpf.Variable `ebpf:"unused_listen_key"`

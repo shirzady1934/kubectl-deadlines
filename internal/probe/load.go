@@ -7,7 +7,9 @@ package probe
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"syscall"
 
 	"github.com/cilium/ebpf"
@@ -22,6 +24,12 @@ type Kernel struct {
 	RecvmsgArgs  int  // 4, 5 or 6 arguments of tcp_recvmsg
 	HasFastopen  bool // tcp_fastopen_add_skb attachable
 	HasSendpages bool // do_tcp_sendpages (before 6.5); not hooked in v1, reported only
+	// PeekIovec: ITER_IOVEC sends and reads are peeked. False when the
+	// verifier rejected the probe with them (it cannot follow the iovec
+	// pointer on some kernels): such sockets stay "unknown". IovecRefused
+	// is then the first line of that rejection.
+	PeekIovec    bool
+	IovecRefused string
 }
 
 // Loaded is the probe in the kernel.
@@ -64,6 +72,19 @@ func Inspect(kspec *btf.Spec) (Kernel, error) {
 	return k, nil
 }
 
+// refusal is a rejection in one line: the program (err starts with
+// "program <name>:") and the verifier's complaint, the last log line that
+// says what is invalid or unbounded.
+func refusal(err error, ve *ebpf.VerifierError) string {
+	prog, _, _ := strings.Cut(err.Error(), ": load program")
+	for _, line := range slices.Backward(ve.Log) {
+		if strings.Contains(line, "invalid") || strings.Contains(line, "unbounded") {
+			return prog + ": " + strings.TrimSpace(line)
+		}
+	}
+	return prog
+}
+
 // Load loads the probe and attaches every program. logLevel is the verifier
 // log's level on every load: ebpf.LogLevelStats puts each program's statistics
 // in its VerifierLog; 0 keeps the log for a rejection only.
@@ -90,11 +111,32 @@ func Load(logLevel ebpf.LogLevel) (*Loaded, error) {
 	if !k.HasFastopen {
 		delete(spec.Programs, "on_fastopen_add_skb")
 	}
-	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{KernelTypes: kspec, LogLevel: logLevel, LogSizeStart: 1 << 22},
-	})
+	// A per-instruction log of a large program needs far more than the stats.
+	logSize := uint32(1 << 22)
+	if logLevel&(ebpf.LogLevelBranch|ebpf.LogLevelInstruction) != 0 {
+		logSize = 1 << 28
+	}
+	opts := ebpf.CollectionOptions{
+		Programs: ebpf.ProgramOptions{KernelTypes: kspec, LogLevel: logLevel, LogSizeStart: logSize},
+	}
+	k.PeekIovec = true
+	coll, err := ebpf.NewCollectionWithOptions(spec, opts)
+	var ve *ebpf.VerifierError
+	if errors.As(err, &ve) {
+		// Again without iovec peeks; the first error is kept if that fails too.
+		v := spec.Variables[bpfobj.ProbeVarPeekIovec]
+		if v == nil {
+			return nil, errors.New("the probe object has no peek_iovec variable")
+		}
+		if err := v.Set(false); err != nil {
+			return nil, fmt.Errorf("set peek_iovec: %w", err)
+		}
+		if c, err2 := ebpf.NewCollectionWithOptions(spec, opts); err2 == nil {
+			k.PeekIovec, k.IovecRefused = false, refusal(err, ve)
+			coll, err = c, nil
+		}
+	}
 	if err != nil {
-		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
 			// err names the program; ve's %+v is the verifier log's tail.
 			return nil, fmt.Errorf("verifier rejected the probe: %v\n%+v", err, ve)

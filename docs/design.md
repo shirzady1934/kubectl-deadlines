@@ -208,7 +208,10 @@ TLS and the preface alternate directions, so the sent ClientHello is parsed and 
 read, and the reverse on the server. The buffers live in a separate map of undecided sockets, keyed by the socket and freed as soon as the
 protocol is decided or the socket is destroyed; it is capped at 4096 sockets (8 MiB), and a socket that finds it full
 is counted with protocol "unknown". Peeks read `ITER_UBUF` (6.0 and later) and `ITER_IOVEC` (field `iov`, later
-`__iov`, picked by CO-RE) user memory. The connection's first exchange is held back,
+`__iov`, picked by CO-RE) user memory. On some kernels (6.6 and 6.12 among those tested) the verifier types the
+`__iov` pointer as the user pointer that shares its union and will not follow it: the loader then loads the probe
+again with `ITER_IOVEC` peeks off (a constant the verifier sees), and sockets sending or reading through an iovec
+(`writev`, `sendmsg`/`recvmsg` with an iovec) stay "unknown". The connection's first exchange is held back,
 not counted, until the protocol is decided. Kernel-memory iterators (io_uring registered buffers), read faults, and sockets whose reads bypass
 `tcp_recvmsg` (sockmap redirection such as Merbridge or Kmesh through `tcp_bpf_recvmsg`, `TCP_ZEROCOPY_RECEIVE`, splice
 reads, io_uring zero-copy receive) leave the protocol "unknown". Requests on such sockets are measured one at a time
@@ -758,3 +761,9 @@ termination grace period.
   room for 5.15's weaker pruning: each exit from the request-line scan taught the verifier a different line end and
   length, so the rest of the check was verified once per byte → both go through the map value, which the verifier
   does not track (about 20% now; global functions, tried first, were rejected on 6.6 and 6.12).
+- the first CI run on the other kernels found the probe had never loaded before 6.18: the TLS parser's two global
+  functions are rejected in tracing programs there; 5.15 and 6.1 rejected reads whose mask or bound the compiler had
+  dropped as redundant; 6.6 and 6.12 cannot follow the iovec pointer → the parser is inline, its results kept in
+  the map value so it is verified once; every gather read goes through one helper that keeps its mask; the size
+  test is split so its bound stays on the read's register; and iovec peeks are dropped at load where the kernel
+  rejects them. Loaded in VMs on 5.15, 6.1, 6.6 and 6.12 before the push, at most 19% of the limit.

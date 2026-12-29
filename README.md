@@ -11,7 +11,10 @@ not fit together:
 - **budget violations**: a service whose own call to a dependency waits longer than its caller waits for it.
 
 It reads no payload and needs no sidecar, library or restart. Plain HTTP/1.x and TLS-wrapped HTTP/1.x are measured;
-HTTP/2, gRPC and other multiplexed protocols are detected and reported as not covered.
+HTTP/2, gRPC and other multiplexed protocols are detected and reported as not covered. On kernels whose verifier
+refuses to follow an iovec (6.6 and 6.12 among those tested), connections whose first bytes are sent or read through
+one (`writev`, `sendmsg`: nginx, Envoy and Java NIO send this way) stay unknown; the report gives each edge's unknown
+share, and the CLI names the node.
 `docs/design.md` explains what TCP-level observation can and cannot see.
 
 What a session looks like (the numbers are illustrative):

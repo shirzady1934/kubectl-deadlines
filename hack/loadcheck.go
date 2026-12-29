@@ -10,6 +10,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -27,9 +29,29 @@ import (
 const insnLimit = 1_000_000
 
 func main() {
+	// -iovec on|off: whether this kernel must load the probe with ITER_IOVEC
+	// peeks, so a load that falls back without them for another reason fails.
+	iovec := flag.String("iovec", "on", "on or off: whether ITER_IOVEC peeks must load")
+	flag.Parse()
 	l, err := probe.Load(ebpf.LogLevelStats)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
+		var ve *ebpf.VerifierError
+		if errors.As(err, &ve) {
+			// Again with the per-instruction log, whose end shows the rejected
+			// instruction and the register states that led to it.
+			l2, err2 := probe.Load(ebpf.LogLevelBranch | ebpf.LogLevelStats)
+			if l2 != nil {
+				l2.Close()
+			}
+			if errors.As(err2, &ve) {
+				log := ve.Log
+				if len(log) > 120 {
+					log = log[len(log)-120:]
+				}
+				fmt.Fprintln(os.Stderr, strings.Join(log, "\n"))
+			}
+		}
 		os.Exit(1)
 	}
 	defer l.Close()
@@ -47,6 +69,14 @@ func main() {
 				bad = true
 			}
 		}
+	}
+	got := "off"
+	if l.Kernel.PeekIovec {
+		got = "on"
+	}
+	if got != *iovec {
+		fmt.Fprintf(os.Stderr, "FAIL: iovec peeks %s, want %s (%s)\n", got, *iovec, l.Kernel.IovecRefused)
+		bad = true
 	}
 	if bad {
 		os.Exit(1)

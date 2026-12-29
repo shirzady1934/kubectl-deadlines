@@ -78,7 +78,8 @@ func Run(ctx context.Context, cfg Config) error {
 	_ = unix.Uname(&uname)
 	if err := r.write(wire.Line{Type: "header", Schema: wire.Schema, Session: cfg.Session, Node: cfg.Node,
 		Wall: time.Now().UnixNano(), Kernel: unix.ByteSliceToString(uname.Release[:]),
-		RecvmsgArgs: l.Kernel.RecvmsgArgs, AttachWall: time.Now().UnixNano()}); err != nil {
+		RecvmsgArgs: l.Kernel.RecvmsgArgs, NoIovecPeeks: l.Kernel.IovecRefused,
+		AttachWall: time.Now().UnixNano()}); err != nil {
 		return err
 	}
 	rd, err := ringbuf.NewReader(l.Coll.Maps["events"])

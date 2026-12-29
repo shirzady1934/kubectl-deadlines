@@ -184,6 +184,9 @@ struct skst {
  * provably inside the value. */
 struct gather {
 	__u8 b[GATHER * 2];
+	/* tls_hello's result so far and the ALPN list's bounds, in memory. */
+	__u32 alpn_p, alpn_end;
+	int res;
 };
 
 struct line {
@@ -654,9 +657,18 @@ static const char h2_preface[24] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 
 
+/* g->b[off & GATHER_MASK]. barrier_var keeps the compiler from dropping the
+ * mask where it proves it redundant (an offset below a capped end): 5.15's
+ * verifier loses that cap and rejects the read as unbounded. */
+static __always_inline __u8 gather_byte(struct gather *g, __u32 off)
+{
+	barrier_var(off);
+	return g->b[off & GATHER_MASK];
+}
+
 static __always_inline __u32 rd16(struct gather *g, __u32 off)
 {
-	return ((__u32)g->b[off & GATHER_MASK] << 8) | g->b[(off + 1) & GATHER_MASK];
+	return ((__u32)gather_byte(g, off) << 8) | gather_byte(g, off + 1);
 }
 
 /*
@@ -674,12 +686,10 @@ static __always_inline __u32 rd16(struct gather *g, __u32 off)
 #define CH_TRUNC 16
 #define CH_ALPN 32
 
-/* Global (not inlined) so the verifier checks it once. */
-__noinline int alpn_scan(struct gather *g, __u32 p, __u32 end)
+/* Scans the ClientHello's ALPN list in g->b[p, end). Every read is masked. */
+static __always_inline int alpn_scan(struct gather *g, __u32 p, __u32 end)
 {
 	int res = 0;
-	if (!g)
-		return 0;
 	/* protocol_name_list: u16 length, then (u8 len, bytes)* */
 	if (p + 2 > end)
 		return CH_TRUNC;
@@ -693,15 +703,15 @@ __noinline int alpn_scan(struct gather *g, __u32 p, __u32 end)
 	for (int i = 0; i < 8; i++) {
 		if (p >= lend || p >= GATHER)
 			break;
-		__u32 l = g->b[p & GATHER_MASK];
+		__u32 l = gather_byte(g, p);
 		__u32 s = p + 1;
-		if (l == 2 && g->b[s & GATHER_MASK] == 'h' && g->b[(s + 1) & GATHER_MASK] == '2')
+		if (l == 2 && gather_byte(g, s) == 'h' && gather_byte(g, s + 1) == '2')
 			res |= CH_H2;
-		if (l == 8 && g->b[s & GATHER_MASK] == 'i' && g->b[(s + 6) & GATHER_MASK] == 'h' &&
-		    g->b[(s + 7) & GATHER_MASK] == '2')
+		if (l == 8 && gather_byte(g, s) == 'i' && gather_byte(g, s + 6) == 'h' &&
+		    gather_byte(g, s + 7) == '2')
 			res |= CH_H2; /* istio-h2 */
-		if (l == 19 && g->b[s & GATHER_MASK] == 't' && g->b[(s + 10) & GATHER_MASK] == 'l' &&
-		    g->b[(s + 11) & GATHER_MASK] == '5' && g->b[(s + 12) & GATHER_MASK] == 'd')
+		if (l == 19 && gather_byte(g, s) == 't' && gather_byte(g, s + 10) == 'l' &&
+		    gather_byte(g, s + 11) == '5' && gather_byte(g, s + 12) == 'd')
 			res |= CH_MESH; /* transport.l5d.io/v1 */
 		p = s + l;
 	}
@@ -717,7 +727,7 @@ __noinline int alpn_scan(struct gather *g, __u32 p, __u32 end)
  * (ClientHello) or 2 (ServerHello). For a ClientHello returns CH_* bits;
  * for a ServerHello returns 1 = selected h2, 2 = TLS 1.3, 4 = done.
  */
-__noinline int tls_hello(struct gather *g, __u32 have, __u32 want)
+static __always_inline int tls_hello(struct gather *g, __u32 have, __u32 want)
 {
 	if (!g)
 		return CH_DONE;
@@ -738,14 +748,14 @@ __noinline int tls_hello(struct gather *g, __u32 have, __u32 want)
 	__u32 p = 9 + 2 + 32; /* header, version, random */
 	if (p >= end)
 		return res;
-	p += 1 + g->b[p & GATHER_MASK]; /* session id */
+	p += 1 + gather_byte(g, p); /* session id */
 	if (want == 1) {
 		if (p + 2 > end)
 			return res;
 		p += 2 + rd16(g, p); /* cipher suites */
 		if (p + 1 > end)
 			return res;
-		p += 1 + g->b[p & GATHER_MASK]; /* compression */
+		p += 1 + gather_byte(g, p); /* compression */
 	} else {
 		p += 2 + 1; /* cipher suite, compression */
 	}
@@ -755,6 +765,18 @@ __noinline int tls_hello(struct gather *g, __u32 have, __u32 want)
 	p += 2;
 	if (xend > end)
 		xend = end;
+	/*
+	 * The result bits and where the ALPN list is are kept in the map value,
+	 * which the verifier does not track, not in registers: there each bit
+	 * found split the verifier's states at every extension, and the scan of
+	 * the list was verified once per extension it could be at (over 900k
+	 * instructions). In registers only the offsets stay. Like g->b, this
+	 * assumes one gatherer per socket at a time.
+	 */
+	volatile int *r = &g->res;
+	volatile __u32 *alpn_end = &g->alpn_end;
+	*r = res;
+	*alpn_end = 0; /* 0: no ALPN extension (an end is at least 4) */
 	for (int i = 0; i < 32; i++) {
 		if (p + 4 > xend || p >= GATHER)
 			break;
@@ -763,26 +785,33 @@ __noinline int tls_hello(struct gather *g, __u32 have, __u32 want)
 		__u32 body = p + 4;
 		if (type == 0x0010) {
 			if (want == 1) {
-				__u32 aend = body + len;
-				res |= alpn_scan(g, body, aend < xend ? aend : xend);
+				/* remember the first ALPN list (a second one is
+				 * invalid TLS); it is scanned after the loop */
+				if (!*alpn_end) {
+					__u32 aend = body + len;
+					g->alpn_p = body;
+					*alpn_end = aend < xend ? aend : xend;
+				}
 			} else {
 				/* selected protocol: list of one */
-				__u32 l = g->b[(body + 2) & GATHER_MASK];
-				if (l == 2 && g->b[(body + 3) & GATHER_MASK] == 'h' &&
-				    g->b[(body + 4) & GATHER_MASK] == '2')
-					res |= 1;
-				if (l == 8 && g->b[(body + 3) & GATHER_MASK] == 'i')
-					res |= 1;
+				__u32 l = gather_byte(g, body + 2);
+				if (l == 2 && gather_byte(g, body + 3) == 'h' &&
+				    gather_byte(g, body + 4) == '2')
+					*r |= CH_H2;
+				if (l == 8 && gather_byte(g, body + 3) == 'i')
+					*r |= CH_H2;
 			}
 		} else if (type == 0x002b && want == 2) {
 			if (rd16(g, body) == 0x0304)
-				res |= CH_TLS13;
+				*r |= CH_TLS13;
 		}
 		p = body + len;
 	}
 	if (p + 4 <= xend)
-		res |= CH_TRUNC; /* more extensions than scanned */
-	return res;
+		*r |= CH_TRUNC; /* more extensions than scanned */
+	if (want == 1 && *alpn_end)
+		*r |= alpn_scan(g, *(volatile __u32 *)&g->alpn_p, *alpn_end);
+	return *r;
 }
 
 /*
@@ -818,7 +847,14 @@ static __always_inline void gather_and_decide(struct sock *sk, struct skst *st, 
 	__u32 off = st->gathered & GATHER_MASK;
 	__u32 room = GATHER - off;
 	__u32 sz = len < room ? (__u32)len : room;
-	if (sz >= 1 && sz <= GATHER) {
+	/*
+	 * Two tests with a barrier between: merged, the compiler tests sz - 1 in
+	 * another register, and verifiers before 6.12 do not carry that bound
+	 * back to the size the read is given.
+	 */
+	bool nonempty = sz >= 1;
+	barrier_var(sz);
+	if (nonempty && sz <= GATHER) {
 		if (bpf_probe_read_user(&g->b[off], sz, ubuf) < 0) {
 			cov_inc(st->cg, C_PEEK_FAIL);
 			set_proto(st, want_sh ? P_NOTCOV_H2_UNSEEN : P_UNKNOWN);
@@ -962,6 +998,14 @@ static __always_inline void confirm_reply(struct skst *st, __u32 slot, void *ubu
 	}
 }
 
+/*
+ * Whether ITER_IOVEC iterators are peeked, set by the loader. On some kernels
+ * (6.6 and 6.12 among them) the verifier types msg_iter's iovec pointer as the
+ * user pointer that shares its union and will not follow it; the loader then
+ * loads the probe again with this false, and those sockets stay "unknown".
+ */
+const volatile bool peek_iovec = true;
+
 /* First user buffer of an iterator, for ITER_UBUF and ITER_IOVEC only. */
 static __always_inline void *iter_buf(struct msghdr *msg, __u64 *len)
 {
@@ -976,7 +1020,7 @@ static __always_inline void *iter_buf(struct msghdr *msg, __u64 *len)
 		}
 		return base;
 	}
-	if (t != bpf_core_enum_value(enum iter_type, ITER_IOVEC))
+	if (!peek_iovec || t != bpf_core_enum_value(enum iter_type, ITER_IOVEC))
 		return NULL;
 	const struct iovec *iov;
 	if (bpf_core_field_exists(msg->msg_iter.__iov)) {
