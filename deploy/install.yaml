@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# kubectl-deadlines: the tool namespace and the two admission policies that
+# make it safe for the namespace to run at Pod Security "privileged".
+# To use another namespace, replace every "kubectl-deadlines" namespace name
+# below (namespace, ConfigMap namespace, bindings) and pass --tool-namespace.
+# Exclude this namespace from mutating webhooks that edit pod specs on
+# UPDATE: the update policy denies any spec change, including theirs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubectl-deadlines
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+# The allowed probe image digests: one key per digest (two during an
+# upgrade). Writes to this ConfigMap are as sensitive as node root.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubectl-deadlines-digests
+  namespace: kubectl-deadlines
+data:
+  current: "sha256:REPLACE_WITH_THE_RELEASE_DIGEST"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubectl-deadlines-probe-create
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: c
+      expression: "object.spec.containers[0]"
+    - name: sc
+      expression: "has(object.spec.containers[0].securityContext) ? object.spec.containers[0].securityContext : null"
+    - name: psc
+      expression: "has(object.spec.securityContext) ? object.spec.securityContext : null"
+  validations:
+    - expression: "size(object.spec.containers) == 1"
+      message: "a probe pod has exactly one container"
+    - expression: "(!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)"
+      message: "a probe pod has no init or ephemeral containers"
+    - expression: "variables.c.image.contains('@sha256:') && params.data.exists(k, params.data[k] == variables.c.image.substring(variables.c.image.indexOf('@') + 1))"
+      message: "the probe image digest is not in the kubectl-deadlines-digests ConfigMap"
+    - expression: "has(variables.c.command) && variables.c.command == ['/probe'] && (!has(variables.c.args) || size(variables.c.args) == 0)"
+      message: "the probe command is fixed"
+    - expression: "(!has(variables.c.env) || variables.c.env.all(e, !has(e.valueFrom))) && !has(variables.c.envFrom)"
+      message: "probe env entries carry values only"
+    - expression: "!has(variables.c.ports) && !has(variables.c.volumeDevices) && !has(variables.c.lifecycle) && !has(variables.c.livenessProbe) && !has(variables.c.readinessProbe) && !has(variables.c.startupProbe)"
+      message: "a probe container has no ports, devices, hooks or probes"
+    - expression: >-
+        variables.sc != null &&
+        has(variables.sc.runAsUser) && variables.sc.runAsUser == 0 &&
+        (!has(variables.sc.privileged) || variables.sc.privileged == false) &&
+        has(variables.sc.allowPrivilegeEscalation) && variables.sc.allowPrivilegeEscalation == false &&
+        has(variables.sc.capabilities) && has(variables.sc.capabilities.drop) && variables.sc.capabilities.drop == ['ALL'] &&
+        has(variables.sc.capabilities.add) && variables.sc.capabilities.add.all(x, x in ['BPF', 'PERFMON']) &&
+        !has(variables.sc.seccompProfile) && !has(variables.sc.appArmorProfile) && !has(variables.sc.seLinuxOptions) &&
+        !has(variables.sc.procMount) && !has(variables.sc.windowsOptions)
+      message: "the probe container security context is fixed: root, capabilities BPF and PERFMON only"
+    - expression: >-
+        variables.psc != null &&
+        has(variables.psc.seccompProfile) && variables.psc.seccompProfile.type == 'Unconfined' &&
+        has(variables.psc.appArmorProfile) && variables.psc.appArmorProfile.type == 'Unconfined' &&
+        has(variables.psc.seLinuxOptions) && variables.psc.seLinuxOptions == {'type': 'spc_t'} &&
+        !has(variables.psc.sysctls) && !has(variables.psc.supplementalGroups) && !has(variables.psc.windowsOptions)
+      message: "the probe pod security context is fixed"
+    # A critical priority (system-node-critical, ≥ 2000000000) makes the
+    # kubelet evict other pods to admit it; requests sized to the node would
+    # do the rest.
+    - expression: "!has(object.spec.priority) || object.spec.priority < 2000000000"
+      message: "a probe pod has no critical priority"
+    - expression: >-
+        has(variables.c.resources) &&
+        has(variables.c.resources.requests) && variables.c.resources.requests == {'cpu': '100m', 'memory': '768Mi'} &&
+        has(variables.c.resources.limits) && variables.c.resources.limits == {'memory': '768Mi'} &&
+        !has(variables.c.resources.claims) && !has(variables.c.resizePolicy)
+      message: "probe resources are fixed: requests 100m CPU and 768Mi memory, limit 768Mi memory"
+    - expression: "!has(object.spec.runtimeClassName) && !has(object.spec.resourceClaims) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace)"
+      message: "a probe pod has no runtime class, resource claims or shared process namespace"
+    - expression: "has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false"
+      message: "a probe pod mounts no service-account token"
+    - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)"
+      message: "a probe pod uses no host network, PID or IPC namespace"
+    - expression: >-
+        has(object.spec.volumes) && size(object.spec.volumes) == 1 &&
+        has(object.spec.volumes[0].hostPath) && object.spec.volumes[0].hostPath.path == '/sys/fs/cgroup' &&
+        has(object.spec.volumes[0].hostPath.type) && object.spec.volumes[0].hostPath.type == 'Directory' &&
+        has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == 1 &&
+        variables.c.volumeMounts[0].name == object.spec.volumes[0].name &&
+        variables.c.volumeMounts[0].mountPath == '/host/sys/fs/cgroup' &&
+        has(variables.c.volumeMounts[0].readOnly) && variables.c.volumeMounts[0].readOnly == true &&
+        !has(variables.c.volumeMounts[0].subPath) && !has(variables.c.volumeMounts[0].subPathExpr) &&
+        (!has(variables.c.volumeMounts[0].mountPropagation) || variables.c.volumeMounts[0].mountPropagation == 'None')
+      message: "a probe pod mounts only /sys/fs/cgroup, read-only, at /host/sys/fs/cgroup"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubectl-deadlines-probe-create
+spec:
+  policyName: kubectl-deadlines-probe-create
+  validationActions: [Deny]
+  paramRef:
+    name: kubectl-deadlines-digests
+    namespace: kubectl-deadlines
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kubectl-deadlines
+---
+# No parameters, so rotating or deleting the digest ConfigMap never blocks
+# the Job controller's finalizer patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubectl-deadlines-probe-update
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  # request.subResource is absent, not empty, on a request to the pod itself.
+  variables:
+    - name: sub
+      expression: "has(request.subResource) ? request.subResource : ''"
+  validations:
+    - expression: "variables.sub != 'ephemeralcontainers'"
+      message: "no ephemeral containers in probe pods"
+    - expression: "variables.sub == 'ephemeralcontainers' || object.spec == oldObject.spec"
+      message: "a probe pod's spec cannot change"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubectl-deadlines-probe-update
+spec:
+  policyName: kubectl-deadlines-probe-update
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kubectl-deadlines
