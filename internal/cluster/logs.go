@@ -41,7 +41,7 @@ func Follow(ctx context.Context, cs kubernetes.Interface, ns, job string, out fu
 					pod = p.Name
 				}
 				if p.Status.Phase == corev1.PodFailed && p.Status.Reason != "" {
-					status("probe pod failed: " + p.Status.Reason + " " + p.Status.Message)
+					status(podFailure(p.Status.Reason, p.Status.Message))
 				}
 			}
 			if pod == "" {

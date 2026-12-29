@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"os/user"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -215,6 +217,9 @@ type run struct {
 	gaps        map[string]uint64
 	budgetSteps map[string]*wire.Budget
 	badSchema   map[string]bool
+	// lowMemory: nodes without the free memory a probe requests, and their
+	// status; they get no probe.
+	lowMemory map[ /*node*/ string] /*status*/ string
 }
 
 func observe(ctx context.Context, g *globals, o *observeOpts, opt analysis.Options, stdout, stderr io.Writer, stdin io.Reader) error {
@@ -290,21 +295,39 @@ func observe(ctx context.Context, g *globals, o *observeOpts, opt analysis.Optio
 		}
 		r.cidrs = strings.Join(s, ",")
 	}
+	// A probe pod the node has no memory for is rejected by its kubelet
+	// (OutOfmemory), so such nodes are skipped and said so in the plan.
+	r.lowMemory = map[string]string{}
+	nodes := slices.Sorted(maps.Keys(byNode))
+	mem, err := cluster.FreeMemory(ctx, cs, nodes...)
+	if err != nil {
+		fmt.Fprintf(stderr, "Could not check the nodes' free memory (%v): a probe without room will be rejected.\n", err)
+	}
+	for n, m := range mem {
+		if why := cluster.TooLittleMemory(m); why != "" {
+			r.lowMemory[n] = why
+		}
+	}
+	if len(r.lowMemory) == len(byNode) {
+		return fmt.Errorf("no node of the observed pods has the %s of free memory a probe requests; free memory on them "+
+			"and run again", cluster.Bytes(cluster.ProbeMemory()))
+	}
+	probed := len(byNode) - len(r.lowMemory)
 	r.budget = perNodeBudget
-	if n := len(byNode); n*perNodeBudget > total {
-		r.budget = total / n
+	if probed*perNodeBudget > total {
+		r.budget = total / probed
 	}
 
 	// The plan.
-	var nodes []string
-	for n := range byNode {
-		nodes = append(nodes, n)
-	}
-	sort.Strings(nodes)
 	fmt.Fprintf(stderr, "\nPlan for session %s:\n", id)
 	fmt.Fprintf(stderr, "  observe %d pods on %d nodes for %s (from about %s after the Jobs start)\n", countPods(byNode), len(nodes), o.dur, startLead)
-	fmt.Fprintf(stderr, "  create %d probe Jobs in namespace %s, image %s\n", len(nodes), g.toolNS, g.image)
+	fmt.Fprintf(stderr, "  create %d probe Jobs in namespace %s, image %s\n", probed, g.toolNS, g.image)
 	for _, n := range nodes {
+		if why, ok := r.lowMemory[n]; ok {
+			fmt.Fprintf(stderr, "    %s (%d observed pods): skipped, %s\n", n, len(byNode[n]),
+				strings.TrimPrefix(why, cluster.NotCovered))
+			continue
+		}
 		fmt.Fprintf(stderr, "    %s (%d observed pods)\n", n, len(byNode[n]))
 	}
 	fmt.Fprintln(stderr, "  traffic metadata (peer addresses, ports, timings; no payload) of EVERY pod on those nodes leaves the nodes")
@@ -317,7 +340,7 @@ func observe(ctx context.Context, g *globals, o *observeOpts, opt analysis.Optio
 		}
 		fmt.Fprintf(stderr, "  raw external peer addresses leave the nodes (%s); they are folded in the CLI\n", reason)
 	}
-	fmt.Fprintf(stderr, "  log volume at most %s per minute in all (%s per node)\n", human(r.budget*len(nodes)), human(r.budget))
+	fmt.Fprintf(stderr, "  log volume at most %s per minute in all (%s per node)\n", human(r.budget*probed), human(r.budget))
 	if !o.yes {
 		fmt.Fprint(stderr, "Proceed? [y/N] ")
 		ans, _ := bufio.NewReader(stdin).ReadString('\n')
@@ -355,6 +378,10 @@ func observe(ctx context.Context, g *globals, o *observeOpts, opt analysis.Optio
 	followCtx, cancelFollow := context.WithCancel(context.Background())
 	defer cancelFollow()
 	for _, n := range nodes {
+		if why, ok := r.lowMemory[n]; ok {
+			r.meta.Nodes[n] = why
+			continue
+		}
 		r.startNode(sigCtx, followCtx, n, "ok")
 	}
 	fmt.Fprintf(stderr, "Observing until %s. Ctrl-C ends early.\n", r.meta.End.Add(-offset).Local().Format(time.TimeOnly))
@@ -384,10 +411,23 @@ loop:
 					r.meta.Observed[string(p.UID)] = true
 				}
 				_, has := r.jobs[n]
+				_, skipped := r.lowMemory[n]
 				r.mu.Unlock()
-				if !has && time.Until(r.meta.End.Add(-offset)) > time.Minute {
-					r.startNode(sigCtx, followCtx, n, "started late")
+				if has || skipped || time.Until(r.meta.End.Add(-offset)) <= time.Minute {
+					continue
 				}
+				// The same memory check as at the start, for this node.
+				if m, err := cluster.FreeMemory(sigCtx, cs, n); err == nil {
+					if why := cluster.TooLittleMemory(m[n]); why != "" {
+						r.mu.Lock()
+						r.lowMemory[n] = why
+						r.meta.Nodes[n] = why
+						r.mu.Unlock()
+						fmt.Fprintf(stderr, "  %s: %s\n", n, why)
+						continue
+					}
+				}
+				r.startNode(sigCtx, followCtx, n, "started late")
 			}
 		}
 	}
@@ -425,7 +465,7 @@ loop:
 		if r.meta.Nodes[n] != "ok" {
 			st = append(st, r.meta.Nodes[n])
 		}
-		if !r.finals[n] {
+		if !r.finals[n] && !strings.HasPrefix(r.meta.Nodes[n], cluster.NotCovered) {
 			st = append(st, "no final summary: open requests unknown")
 		}
 		if g := r.gaps[n]; g > 0 {
@@ -466,7 +506,7 @@ func (r *run) startNode(ctx, followCtx context.Context, node, status string) {
 	}
 	pods, err := r.cs.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + node})
 	if err != nil {
-		r.setNode(node, "uncovered: "+err.Error())
+		r.setNode(node, cluster.NotCovered+err.Error())
 		return
 	}
 	specs := map[string]probe.PodSpec{}
@@ -492,7 +532,7 @@ func (r *run) startNode(ctx, followCtx context.Context, node, status string) {
 		Pods: string(podsJSON), CIDRs: r.cidrs, Budget: r.budget}
 	job := cluster.ProbeJob(jp)
 	if _, err := r.cs.BatchV1().Jobs(r.g.toolNS).Create(ctx, job, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		r.setNode(node, "uncovered: create Job: "+err.Error())
+		r.setNode(node, cluster.NotCovered+"create Job: "+err.Error())
 		return
 	}
 	r.mu.Lock()
@@ -503,7 +543,14 @@ func (r *run) startNode(ctx, followCtx context.Context, node, status string) {
 	go func() {
 		defer r.wg.Done()
 		err := cluster.Follow(followCtx, r.cs, r.g.toolNS, job.Name, func(l *wire.Line) { r.add(node, skew, l) },
-			func(s string) { fmt.Fprintf(r.stderr, "  %s: %s\n", node, s) })
+			func(s string) {
+				fmt.Fprintf(r.stderr, "  %s: %s\n", node, s)
+				if strings.HasPrefix(s, cluster.NotCovered) {
+					r.mu.Lock()
+					r.meta.Nodes[node] = s // the report says why, not only that no summary came
+					r.mu.Unlock()
+				}
+			})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(r.stderr, "  %s: %v\n", node, err)
 		}
@@ -523,7 +570,7 @@ func (r *run) add(node string, skew time.Duration, l *wire.Line) {
 	r.mu.Lock()
 	if l.Type == "header" && l.Schema != wire.Schema {
 		r.badSchema[node] = true
-		r.meta.Nodes[node] = fmt.Sprintf("uncovered: the probe writes wire schema %d, this CLI reads %d (use a matching --image)",
+		r.meta.Nodes[node] = fmt.Sprintf(cluster.NotCovered+"the probe writes wire schema %d, this CLI reads %d (use a matching --image)",
 			l.Schema, wire.Schema)
 	}
 	bad := r.badSchema[node]
