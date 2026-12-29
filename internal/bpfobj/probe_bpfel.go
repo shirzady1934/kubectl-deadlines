@@ -107,7 +107,9 @@ type ProbeSkst struct {
 	EstT         uint64
 	LineMisses   uint8
 	ReqRead      uint8
-	Pad          [6]uint8
+	ReplyWait    uint8
+	ReplyPeeked  uint8
+	Pad          [4]uint8
 }
 
 // Names of all BPF objects in the ELF.

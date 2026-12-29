@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// TestHTTP1Line compiles bpf/http1_test.c, the request-line check of adopted
-// connections, with the host's C compiler and runs it. Building the probe
-// needs clang already, so a missing compiler fails the test.
+// TestHTTP1Line compiles bpf/http1_test.c, the request-line and status-line
+// checks of adopted connections, with the host's C compiler and runs it.
+// Building the probe needs clang already, so a missing compiler fails the test.
 func TestHTTP1Line(t *testing.T) {
 	cc, err := exec.LookPath("cc")
 	if err != nil {

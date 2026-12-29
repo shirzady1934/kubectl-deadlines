@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Host test of http1.h, built and run by internal/probe's TestHTTP1Line.
+// Host test of http1.h's two checks, built and run by internal/probe's TestHTTP1Line.
 // Prints each failing case and exits 1 when any fails.
 
 #include <stdbool.h>
@@ -69,7 +69,52 @@ int main(void)
 		{"PostgreSQL query", "Q\x00\x00\x00\x0dselect 1\x00", 14, false},
 		{"response, not request", "HTTP/1.1 200 OK\r\n", -1, false},
 	};
+	/* want: 1 a status line, 0 not one, -1 too short to tell */
+	struct st {
+		const char *name;
+		const char *b;
+		int n; /* -1: strlen(b) */
+		int want;
+	} status[] = {
+		{"200", "HTTP/1.1 200 OK\r\n", -1, 1},
+		{"1.0 404", "HTTP/1.0 404 Not Found\r\n", -1, 1},
+		{"100 Continue", "HTTP/1.1 100 Continue\r\n\r\n", -1, 1},
+		{"exactly the start", "HTTP/1.1 503", -1, 1},
+		{"cut in the code", "HTTP/1.1 50", -1, 1},
+		{"cut after the space", "HTTP/1.1 ", -1, 1},
+		{"just the version", "HTTP/1.0", -1, 1},
+		{"cut in the version", "HTTP/1.", -1, -1},
+		{"cut in the name", "HTT", -1, -1},
+		{"letter in the code", "HTTP/1.1 2x0", -1, 0},
+		{"cut, then not a digit", "HTTP/1.1 x", -1, 0},
+		{"cut, wrong minor", "HTTP/1.2", -1, 0},
+		{"empty", "", 0, -1},
+		{"HTTP/1.2", "HTTP/1.2 200 OK\r\n", -1, 0},
+		{"HTTP/2.0", "HTTP/2.0 200 OK\r\n", -1, 0},
+		{"lowercase", "http/1.1 200 OK\r\n", -1, 0},
+		{"2-digit code", "HTTP/1.1 20 OK\r\n", -1, 0},
+		{"no space", "HTTP/1.1-200 OK\r\n", -1, 0},
+		{"Redis reply", "+OK\r\n", -1, 0},
+		{"request, not response", "GET / HTTP/1.1\r\n", -1, 0},
+		{"HTTP/2 DATA frame", "\x00\x00\x11\x00\x00\x00\x00\x00\x01HTTP/1.1 200 OK\r\n", 26, 0},
+		{"HTTP/2 SETTINGS frame", "\x00\x00\x00\x04\x01\x00\x00\x00\x00", 9, 0},
+		{"TLS record", "\x17\x03\x03\x00\x20HTTP/1.1 200", 17, 0},
+	};
 	bool failed = false;
+	for (unsigned i = 0; i < sizeof(status) / sizeof(status[0]); i++) {
+		struct st *c = &status[i];
+		static __u8 buf[HTTP1_STATUS];
+		memset(buf, 0, sizeof(buf));
+		__u32 n = c->n < 0 ? strlen(c->b) : (__u32)c->n;
+		if (n > HTTP1_STATUS)
+			n = HTTP1_STATUS;
+		memcpy(buf, c->b, n);
+		int got = http1_status(buf, n);
+		if (got != c->want) {
+			printf("FAIL status %s: got %d, want %d\n", c->name, got, c->want);
+			failed = true;
+		}
+	}
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		struct tc *c = &cases[i];
 		/* the bytes past n are zero */

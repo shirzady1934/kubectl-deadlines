@@ -13,12 +13,10 @@
 // whose handler closes the connection after 30 ms. On a raw TCP port, 20
 // connections end with a 5-byte goodbye closed 5 ms later (goodbyes, not
 // abandonments), and 20 close 5 ms after a 40-byte request (abandonments).
-// Before the probe starts, it opens keep-alive HTTP/1.1 connections to a Go
-// server and to one that blocks in read, and raw ones, sending one request on
-// each; after, it sends beforeReqs requests on each. Both ends of the HTTP ones
-// must be decided as HTTP/1.x from a request line and measured; the raw ones
-// send a line with no HTTP version (a Redis inline command) and must stay
-// unknown. It checks the final totals and exits 1 when they are off.
+// Before the probe starts, it opens keep-alive connections (dialBeforeProbe)
+// and sends one request on each; after, beforeReqs more. Both ends of the
+// HTTP/1.1 ones must be measured; the raw ones must stay unknown. It checks the
+// final totals and exits 1 when they are off.
 package main
 
 import (
@@ -47,16 +45,23 @@ const (
 	podUID   = "11111111-2222-3333-4444-555555555555"
 	ctrID    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-	// Connections opened before the probe: to a Go HTTP/1.1 server, to an
-	// HTTP/1.1 server that blocks in read, and raw ones; beforeReqs requests
-	// are sent on each after the probe starts.
-	portHTTP     = 8082
-	portRaw      = 8083
-	portBlocking = 8084
-	nHTTP        = 10
-	nBlocking    = 5
-	nRaw         = 5
-	beforeReqs   = 10
+	// Connections opened before the probe, and the servers they go to
+	// (dialBeforeProbe); beforeReqs requests are sent on each after the
+	// probe starts.
+	portHTTP       = 8082
+	portRaw        = 8083
+	portBlocking   = 8084
+	portRedisReply = 8085
+	portReader     = 8086
+	nHTTP          = 10
+	nBlocking      = 5
+	nRaw           = 5
+	nRedisReply    = 5
+	nReader        = 5
+	beforeReqs     = 10
+
+	getA    = "GET /a HTTP/1.1\r\nHost: e2elite\r\n\r\n"
+	redisOK = "+OK\r\n" // a Redis simple-string reply
 )
 
 // doneKey names a completion histogram in the final totals.
@@ -118,15 +123,9 @@ func serveBlocking() {
 	}()
 }
 
-// httpGet sends one GET /a on rw and reads the whole response.
-func httpGet(rw *bufio.ReadWriter) error {
-	if _, err := rw.WriteString("GET /a HTTP/1.1\r\nHost: e2elite\r\n\r\n"); err != nil {
-		return err
-	}
-	if err := rw.Flush(); err != nil {
-		return err
-	}
-	resp, err := http.ReadResponse(rw.Reader, nil)
+// readResponse reads one whole HTTP response from r.
+func readResponse(r *bufio.Reader) error {
+	resp, err := http.ReadResponse(r, nil)
 	if err != nil {
 		return err
 	}
@@ -135,44 +134,41 @@ func httpGet(rw *bufio.ReadWriter) error {
 	return err
 }
 
-// redisInlineSet sends a Redis inline command, a request line without an HTTP
-// version, and checks the reply.
-func redisInlineSet(rw *bufio.ReadWriter) error {
-	if _, err := rw.WriteString("SET key value\r\n"); err != nil {
+// httpGet sends one GET /a on rw and reads the whole response.
+func httpGet(rw *bufio.ReadWriter) error {
+	if _, err := rw.WriteString(getA); err != nil {
 		return err
 	}
 	if err := rw.Flush(); err != nil {
 		return err
 	}
-	line, err := rw.ReadString('\n')
-	if err == nil && line != "+OK\r\n" {
-		err = fmt.Errorf("reply %q, want +OK", line)
+	return readResponse(rw.Reader)
+}
+
+// sendLine returns a call that sends line on rw and checks for a Redis "+OK".
+func sendLine(line string) func(*bufio.ReadWriter) error {
+	return func(rw *bufio.ReadWriter) error {
+		if _, err := rw.WriteString(line); err != nil {
+			return err
+		}
+		if err := rw.Flush(); err != nil {
+			return err
+		}
+		reply, err := rw.ReadString('\n')
+		if err == nil && reply != redisOK {
+			err = fmt.Errorf("reply %q, want %q", reply, redisOK)
+		}
+		return err
 	}
-	return err
 }
 
-// before holds the connections opened before the probe.
-type before struct {
-	http, blocking, raw []*bufio.ReadWriter
-}
-
-// dialBeforeProbe starts the servers on portHTTP, portBlocking and portRaw, and
-// opens the connections to them, sending one request on each.
-func dialBeforeProbe(dialer *net.Dialer) before {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Millisecond)
-		fmt.Fprint(w, "ok")
-	})
-	ln, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(portHTTP)))
-	must(err)
-	go http.Serve(ln, mux)
-	serveBlocking()
-	rawLn, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(portRaw)))
+// serveLines answers every line it reads on port with redisOK.
+func serveLines(port int) {
+	ln, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(port)))
 	must(err)
 	go func() {
 		for {
-			c, err := rawLn.Accept()
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
@@ -184,49 +180,95 @@ func dialBeforeProbe(dialer *net.Dialer) before {
 						return
 					}
 					time.Sleep(2 * time.Millisecond)
-					_, _ = c.Write([]byte("+OK\r\n"))
+					_, _ = c.Write([]byte(redisOK))
 				}
 			}()
 		}
 	}()
-	dial := func(port, n int, first func(*bufio.ReadWriter) error) []*bufio.ReadWriter {
-		var rws []*bufio.ReadWriter
+}
+
+// readerThreadGet dials port from a blocking socket whose reader goroutine is
+// always blocked in read, as a client with a reader thread is, 16 bytes at a
+// time so a reply takes several reads. It returns a call that sends one GET /a
+// once the reader is blocked, and reads the whole response.
+func readerThreadGet(port int) func() error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	must(err)
+	local := syscall.SockaddrInet4{}
+	copy(local.Addr[:], net.ParseIP(clientIP).To4())
+	must(syscall.Bind(fd, &local))
+	remote := syscall.SockaddrInet4{Port: port}
+	copy(remote.Addr[:], net.ParseIP(serverIP).To4())
+	must(syscall.Connect(fd, &remote))
+	pr, pw := io.Pipe()
+	go func() {
+		buf := make([]byte, 16)
+		for {
+			n, err := syscall.Read(fd, buf)
+			if err != nil || n <= 0 {
+				pw.CloseWithError(io.ErrUnexpectedEOF)
+				return
+			}
+			if _, err := pw.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}()
+	r := bufio.NewReader(pr)
+	return func() error {
+		time.Sleep(5 * time.Millisecond)
+		if _, err := syscall.Write(fd, []byte(getA)); err != nil {
+			return err
+		}
+		return readResponse(r)
+	}
+}
+
+// dialBeforeProbe starts the servers and opens the connections made before the
+// probe, sending one request on each: to a Go HTTP/1.1 server (portHTTP); to
+// one that blocks in read (portBlocking), waiting between requests so it is
+// blocked when the next one arrives; from a client with a reader thread to a
+// Go server (portReader); and to two line servers, with a Redis inline
+// command, a line with no HTTP version (portRaw), and with an HTTP/1.1 request
+// line that gets a Redis reply (portRedisReply). It returns one call per
+// connection.
+func dialBeforeProbe(dialer *net.Dialer) []func() error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Millisecond)
+		fmt.Fprint(w, "ok")
+	})
+	for _, port := range []int{portHTTP, portReader} {
+		ln, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(port)))
+		must(err)
+		go http.Serve(ln, mux)
+	}
+	serveBlocking()
+	serveLines(portRaw)
+	serveLines(portRedisReply)
+	var calls []func() error
+	dial := func(port, n int, gap time.Duration, call func(*bufio.ReadWriter) error) {
 		for i := 0; i < n; i++ {
 			c, err := dialer.Dial("tcp", net.JoinHostPort(serverIP, strconv.Itoa(port)))
 			must(err)
 			rw := bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c))
-			must(first(rw))
-			rws = append(rws, rw)
-		}
-		return rws
-	}
-	return before{
-		http:     dial(portHTTP, nHTTP, httpGet),
-		blocking: dial(portBlocking, nBlocking, httpGet),
-		raw:      dial(portRaw, nRaw, redisInlineSet),
-	}
-}
-
-// callAfterProbe sends beforeReqs requests on each connection opened before
-// the probe. On the blocking server's connections it waits between requests,
-// so the server is already blocked in read when the next one arrives.
-func callAfterProbe(b before) {
-	for _, rw := range b.http {
-		for i := 0; i < beforeReqs; i++ {
-			must(httpGet(rw))
+			calls = append(calls, func() error {
+				time.Sleep(gap)
+				return call(rw)
+			})
 		}
 	}
-	for _, rw := range b.blocking {
-		for i := 0; i < beforeReqs; i++ {
-			time.Sleep(5 * time.Millisecond)
-			must(httpGet(rw))
-		}
+	dial(portHTTP, nHTTP, 0, httpGet)
+	dial(portBlocking, nBlocking, 5*time.Millisecond, httpGet)
+	dial(portRaw, nRaw, 0, sendLine("SET key value\r\n"))
+	dial(portRedisReply, nRedisReply, 0, sendLine("GET /x HTTP/1.1\r\n"))
+	for i := 0; i < nReader; i++ {
+		calls = append(calls, readerThreadGet(portReader))
 	}
-	for _, rw := range b.raw {
-		for i := 0; i < beforeReqs; i++ {
-			must(redisInlineSet(rw))
-		}
+	for _, call := range calls {
+		must(call())
 	}
+	return calls
 }
 
 func main() {
@@ -255,7 +297,7 @@ func main() {
 		"KD_COUNT_START="+strconv.FormatInt(now.Add(2*time.Second).UnixNano(), 10),
 		"KD_END="+strconv.FormatInt(now.Add(22*time.Second).UnixNano(), 10),
 		"KD_PERIOD=2s",
-		`KD_PODS={"`+podUID+`":{"ports":[8080,8081,8082,8083,8084]}}`)
+		`KD_PODS={"`+podUID+`":{"ports":[8080,8081,8082,8083,8084,8085,8086]}}`)
 	out, err := probe.StdoutPipe()
 	must(err)
 	probe.Stderr = os.Stderr
@@ -301,7 +343,11 @@ func main() {
 		must(fmt.Errorf("the probe wrote no header in 20 s"))
 	}
 	time.Sleep(time.Until(now.Add(2*time.Second)) + 200*time.Millisecond)
-	callAfterProbe(old)
+	for _, call := range old {
+		for i := 0; i < beforeReqs; i++ {
+			must(call())
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/fast", func(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +446,7 @@ func main() {
 	<-copied
 	must(probe.Wait())
 	want := map[string]uint64{"abandonments": 60, "caller_left": 60, "failures": 10,
-		"adopted_http1": 2 * (nHTTP + nBlocking)}
+		"adopted_http1": 2 * (nHTTP + nBlocking + nReader)}
 	bad := false
 	for k, v := range want {
 		if totals[k] != v {
@@ -432,6 +478,13 @@ func main() {
 		{"raw client end measured", doneKey{portRaw, wire.HClientDone, false}, 0},
 		{"raw server end left unknown", doneKey{portRaw, wire.HServerDone, true}, nRaw * serverDone},
 		{"raw client end left unknown", doneKey{portRaw, wire.HClientDone, true}, nRaw * clientDone},
+		{"Redis-reply server end measured", doneKey{portRedisReply, wire.HServerDone, false}, 0},
+		{"Redis-reply client end measured", doneKey{portRedisReply, wire.HClientDone, false}, 0},
+		{"Redis-reply server end unknown", doneKey{portRedisReply, wire.HServerDone, true}, nRedisReply * serverDone},
+		{"Redis-reply client end unknown", doneKey{portRedisReply, wire.HClientDone, true}, nRedisReply * clientDone},
+		{"reader-thread client: server end measured", doneKey{portReader, wire.HServerDone, false}, nReader * serverDone},
+		{"reader-thread client: client end measured", doneKey{portReader, wire.HClientDone, false}, nReader * clientDone},
+		{"reader-thread client: client end left unknown", doneKey{portReader, wire.HClientDone, true}, 0},
 	} {
 		if done[c.key] != c.want {
 			fmt.Fprintf(os.Stderr, "e2elite: FAIL %s = %d completions, want %d\n", c.name, done[c.key], c.want)

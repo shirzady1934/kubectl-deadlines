@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The HTTP/1.x request-line check for adopted connections (probe.bpf.c,
-// redecide). Pure C over a buffer, so http1_test.c runs it on the host.
+// The HTTP/1.x request-line and status-line checks for adopted connections
+// (probe.bpf.c, redecide and confirm_reply). Pure C over a buffer, so
+// http1_test.c runs them on the host.
 
 #ifndef KD_HTTP1_H
 #define KD_HTTP1_H
@@ -61,6 +62,35 @@ static __always_inline bool is_http1_request_line(const __u8 *b, __u32 n)
 			return false;
 	__u8 minor = line_at(b, cr - 1);
 	return minor == '0' || minor == '1';
+}
+
+/* The bytes of a status line's start that http1_status checks. */
+#define HTTP1_STATUS 12
+
+/*
+ * Whether b[0, n) starts an HTTP/1.x status line: "HTTP/1.0 " or "HTTP/1.1 "
+ * and a 3-digit status code, as far as the n bytes go. 1: it does (at least
+ * "HTTP/1.x" read); 0: it does not; -1: fewer than 8 bytes, which match so far.
+ */
+static __always_inline int http1_status(const __u8 *b, __u32 n)
+{
+	static const char ver[7] = "HTTP/1.";
+	for (__u32 k = 0; k < 7; k++) {
+		if (k >= n)
+			return -1;
+		if (b[k] != ver[k])
+			return 0;
+	}
+	if (n < 8)
+		return -1;
+	if (b[7] != '0' && b[7] != '1')
+		return 0;
+	if (n > 8 && b[8] != ' ')
+		return 0;
+	for (__u32 k = 9; k < HTTP1_STATUS; k++)
+		if (k < n && (b[k] < '0' || b[k] > '9'))
+			return 0;
+	return 1;
 }
 
 #endif

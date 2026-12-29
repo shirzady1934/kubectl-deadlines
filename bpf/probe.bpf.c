@@ -175,7 +175,9 @@ struct skst {
 	 */
 	__u8 line_misses; /* adopted, unknown: request starts that were not a request line */
 	__u8 req_read; /* server: the application has read from the current request */
-	__u8 pad[6];
+	__u8 reply_wait; /* decided by redecide(), waiting for a status line */
+	__u8 reply_peeked; /* the current reply's first send or read has been peeked */
+	__u8 pad[4];
 };
 
 /* Twice the logical capacity, so a masked offset plus a masked length is
@@ -386,11 +388,12 @@ static __always_inline __u32 bucket_of(__u64 ns)
 	return 1 + e * 16 + (__u32)sub;
 }
 
-/* Keys and events of sockets whose protocol is not decided as measured carry
- * the "protocol unknown" bit: they count toward coverage only. */
+/* Keys and events of sockets whose protocol is not decided as measured, or is
+ * decided from a request line and not yet confirmed by a reply (reply_wait),
+ * carry the "protocol unknown" bit: they count toward coverage only. */
 static __always_inline bool unknown_proto(struct skst *st)
 {
-	return st->proto != P_PLAIN && st->proto != P_TLS;
+	return (st->proto != P_PLAIN && st->proto != P_TLS) || st->reply_wait;
 }
 
 static __always_inline void hist_add(struct skst *st, __u8 kind, __u64 ns)
@@ -877,9 +880,10 @@ done:
  * starts with one: a TLS record's first byte is 0x14 to 0x18; an HTTP/2
  * frame's is the top byte of its length ("GET" as a length is 4.7 MB, and the
  * line would have to run on through its type, flags and stream id); a client's
- * WebSocket frames are masked, so their second byte is 0x80 or more. A
- * server read can start inside a frame: only plaintext HTTP/1.1 carried in
- * HTTP/2 frames (an h2c tunnel) could then match.
+ * WebSocket frames are masked, so their second byte is 0x80 or more. A send or
+ * a read can still start inside a frame, where plaintext HTTP/1.1 carried in
+ * HTTP/2 frames (an h2c tunnel) matches: the decision waits for the reply's
+ * status line (confirm_reply).
  */
 static __always_inline void redecide(struct skst *st, __u32 slot, void *ubuf, __u64 len)
 {
@@ -897,7 +901,7 @@ static __always_inline void redecide(struct skst *st, __u32 slot, void *ubuf, __
 	if (is_http1_request_line(l->b, n)) {
 		/* not set_proto: proto_unknown already counts the socket */
 		st->proto = P_PLAIN;
-		cov_inc(st->cg, C_ADOPTED_HTTP1);
+		st->reply_wait = 1;
 	} else {
 		st->line_misses++;
 	}
@@ -907,6 +911,36 @@ static __always_inline bool redecidable(struct skst *st)
 {
 	return (st->flags & SF_ADOPTED) && !(st->flags & SF_IGNORED) && st->proto == P_UNKNOWN &&
 	       st->line_misses < LINE_MISSES_MAX;
+}
+
+/*
+ * Confirms a connection redecide() decided when its reply (ubuf, len: the
+ * server's first send of it, or the client's first read) starts with a status
+ * line. Any other reply makes it unknown for good; one too short to tell
+ * leaves it waiting for the next reply.
+ */
+static __always_inline void confirm_reply(struct skst *st, __u32 slot, void *ubuf, __u64 len)
+{
+	struct line *l = bpf_map_lookup_elem(&lines, &slot);
+	if (!l)
+		return;
+	__u32 n = len < HTTP1_STATUS ? (__u32)len : HTTP1_STATUS;
+	if (n < 1 || n > HTTP1_STATUS) /* bounds n for the verifier */
+		return;
+	if (bpf_probe_read_user(l->b, n, ubuf) < 0) {
+		cov_inc(st->cg, C_PEEK_FAIL);
+		return;
+	}
+	int status = http1_status(l->b, n);
+	if (status < 0)
+		return;
+	st->reply_wait = 0;
+	if (status) {
+		cov_inc(st->cg, C_ADOPTED_HTTP1);
+	} else {
+		st->proto = P_UNKNOWN;
+		st->line_misses = LINE_MISSES_MAX; /* not redecidable again */
+	}
 }
 
 /* First user buffer of an iterator, for ITER_UBUF and ITER_IOVEC only. */
@@ -964,6 +998,7 @@ static __always_inline void request_start(struct run_cfg *c, struct skst *st, __
 	st->nreq++;
 	st->flags &= ~SF_SKIP_REQ;
 	st->req_read = 0;
+	st->reply_peeked = 0;
 	/*
 	 * An undecided protocol does not skip the request: it is held, and
 	 * judged when its outcome is known (the server decides when the
@@ -1313,14 +1348,22 @@ int BPF_PROG(on_sendmsg_entry, struct sock *sk, struct msghdr *msg, __u64 size)
 		return 0;
 	/* a client send outside a request starts one (on_send) */
 	bool peek_line = redecidable(st) && st->role == ROLE_CLIENT && st->state != ST_REQ;
-	if (!peek_line && st->proto != P_UNDECIDED && st->proto != P_TLS_WAIT_SH)
+	/* a server's first send in a request starts its reply */
+	bool peek_reply = st->reply_wait && st->role == ROLE_SERVER && st->state == ST_REQ && !st->reply_peeked;
+	if (!peek_line && !peek_reply && st->proto != P_UNDECIDED && st->proto != P_TLS_WAIT_SH)
 		return 0;
+	/* A later send is inside the reply, whatever this one is; the state
+	 * stays ST_REQ across sends while the caller has left (pending). */
+	if (peek_reply)
+		st->reply_peeked = 1;
 	__u64 len = 0;
 	void *buf = iter_buf(msg, &len);
 	if (!buf || !len)
 		return 0;
 	if (peek_line)
 		redecide(st, LINE_SEND, buf, len);
+	else if (peek_reply)
+		confirm_reply(st, LINE_SEND, buf, len);
 	else
 		gather_and_decide(sk, st, buf, len, st->role == ROLE_CLIENT);
 	return 0;
@@ -1352,7 +1395,13 @@ static __always_inline int recv_entry(struct sock *sk, struct msghdr *msg, int f
 	 */
 	bool peek_line = redecidable(st) && st->role == ROLE_SERVER && st->pending == PEND_NONE &&
 			 (st->state != ST_REQ || !st->req_read);
-	if (!peek_line && st->proto != P_UNDECIDED && st->proto != P_TLS_WAIT_SH)
+	/*
+	 * A client's first read of a reply, judged at the exit like the above.
+	 * It can be entered before the request is sent (a reader thread blocked
+	 * in read), so reads are saved while the connection is still decidable.
+	 */
+	bool peek_reply = st->role == ROLE_CLIENT && (st->reply_wait || redecidable(st));
+	if (!peek_line && !peek_reply && st->proto != P_UNDECIDED && st->proto != P_TLS_WAIT_SH)
 		return 0;
 	__u64 len = 0;
 	void *buf = iter_buf(msg, &len);
@@ -1362,7 +1411,7 @@ static __always_inline int recv_entry(struct sock *sk, struct msghdr *msg, int f
 	struct recv_ctx rc = { .buf = (__u64)buf, .len = len, .sk = (__u64)sk };
 	if (bpf_map_update_elem(&recvs, &id, &rc, BPF_ANY) < 0) {
 		cov_inc(st->cg, C_PEEK_FAIL);
-		if (!peek_line)
+		if (!peek_line && !peek_reply)
 			set_proto(st, P_UNKNOWN);
 	}
 	return 0;
@@ -1389,6 +1438,14 @@ static __always_inline int recv_exit(struct sock *sk, int ret)
 		if (st->state == ST_REQ && !st->req_read) {
 			st->req_read = 1;
 			redecide(st, LINE_RECV, (void *)buf, n);
+		}
+		return 0;
+	}
+	if (st->reply_wait && st->role == ROLE_CLIENT) {
+		/* ST_RESP: the reply's first segment has arrived (on_data) */
+		if (st->state == ST_RESP && !st->reply_peeked) {
+			st->reply_peeked = 1;
+			confirm_reply(st, LINE_RECV, (void *)buf, n);
 		}
 		return 0;
 	}

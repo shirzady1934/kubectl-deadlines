@@ -1,4 +1,4 @@
-# kubectl-deadlines: architecture design (v30)
+# kubectl-deadlines: architecture design (v31)
 
 ## Context
 A common way a slowdown becomes an outage: a service slows down; its callers time out and retry; the slow service now
@@ -131,8 +131,8 @@ unknown".
 |---|---|
 | `tp_btf/inet_sock_set_state` | opens: passive (`SYN_RECV → ESTABLISHED`), active (`SYN_SENT → ESTABLISHED`, connect start at `CLOSE → SYN_SENT`); listening ports (`→ LISTEN`); failed connects (`SYN_SENT → CLOSE`); **peer FIN** (`ESTABLISHED → CLOSE_WAIT`, or `SYN_RECV → CLOSE_WAIT` after TFO); half-close decision at `→ CLOSE` |
 | `fentry/tcp_rcv_established`; `fentry/tcp_rcv_state_process` in `SYN_RECV`, `FIN_WAIT1` and `FIN_WAIT2`; `fentry/tcp_fastopen_add_skb` | arrival of segments with new data: `end_seq − fin` beyond `rcv_nxt` (the kernel's own test; a bare FIN carries no data); in `tcp_fastopen_add_skb` the SYN's data length is `end_seq − seq − 1` |
-| `fentry/tcp_sendmsg_locked` | on a connection's first sends (client and server), a peek at the bytes from the intact message iterator (`ITER_UBUF`/`ITER_IOVEC` user memory only) with `bpf_probe_read_user`: HTTP/2 preface, TLS ClientHello and ServerHello; on an adopted client connection still unknown, a peek at each send that starts a request, for an HTTP/1.x request line |
-| `fentry`/`fexit` `tcp_recvmsg` (until the protocol is decided; on an adopted server connection still unknown, at the first read of each request) | the receive-side peek: the entry saves the user buffer pointer keyed by task (`pid_tgid`), since the call can sleep and resume on another CPU; the exit reads what was copied (reads with `MSG_PEEK` in their flags are skipped: the real read returns the same bytes again; so are
+| `fentry/tcp_sendmsg_locked` | on a connection's first sends (client and server), a peek at the bytes from the intact message iterator (`ITER_UBUF`/`ITER_IOVEC` user memory only) with `bpf_probe_read_user`: HTTP/2 preface, TLS ClientHello and ServerHello; on an adopted client connection still unknown, a peek at each send that starts a request, for an HTTP/1.x request line; on an adopted server connection decided from one, at the first send of each reply until a status line confirms it |
+| `fentry`/`fexit` `tcp_recvmsg` (until the protocol is decided; on an adopted server connection still unknown, at the first read of each request; on an adopted client connection decided from a request line, at the first read of each reply until a status line confirms it) | the receive-side peek: the entry saves the user buffer pointer keyed by task (`pid_tgid`), since the call can sleep and resume on another CPU; the exit reads what was copied (reads with `MSG_PEEK` in their flags are skipped: the real read returns the same bytes again; so are
   `MSG_ERRQUEUE` reads, which can return the socket's own sent bytes, and `MSG_TRUNC` reads, which copy nothing; a full
   pointer map skips the peek and the socket counts as "unknown"; every entry has its matching exit, which deletes it); so a server socket sees the client's preface or ClientHello and a client socket sees the ServerHello. `tcp_recvmsg` has three prototypes across the support range (with `nonblock` up to 5.18, `(sk, msg, len, flags, addr_len)`, then `(sk, msg, len, flags)`); the loader reads its argument count from vmlinux BTF and loads the matching program variant |
 | `fexit/tcp_sendmsg_locked` (also used by kTLS and zero-copy sends; `sendfile` since 6.5, where `do_tcp_sendpages` was removed; before 6.5 a `sendfile` response is not seen, so its request settles at `tcp_close`) | sends, timed at return: a positive return is a send; `−EPIPE`/`−ECONNRESET` is a failed write after the peer left |
@@ -182,13 +182,21 @@ decided as HTTP/1.x, and measured as plaintext from then on, when the bytes wher
 request line (a method of 3 to 15 capital letters, a space, a target with no control bytes, ` HTTP/1.0` or ` HTTP/1.1`,
 CRLF) within the first 512 bytes: at a client send outside a request, or at a server's first read of a request (also a
 read entered before the request arrived, as a server blocked in read on an idle connection does). Nothing else a client
-sends starts with such a line (TLS records, HTTP/2 frames, masked WebSocket frames; reasons in `redecide`); a
-server read can start inside a frame, so an HTTP/2 connection carrying plaintext HTTP/1.1 in its frames (an h2c
-tunnel) could be taken for one, a case no common client produces. After eight
+sends starts with such a line (TLS records, HTTP/2 frames, masked WebSocket frames; reasons in `redecide`), but a
+send or a read can start inside a frame, where an HTTP/2 connection carrying plaintext HTTP/1.1 (an h2c tunnel)
+matches. So a request line only decides it; a status line at the start of the reply (`HTTP/1.0` or `HTTP/1.1`, a
+space, three digits, checked as far as the bytes go and at least to `HTTP/1.x`) confirms it, and only then do its
+completions and events lose the unknown bit. The reply's start is the server's first send of it and the client's
+first read that returns it, also a read entered before the request was sent (a client's reader thread). Any other
+reply leaves the connection unknown for good: a tunnel would have to start its reply inside a frame at a tunnelled
+status line as well. After eight
 request starts that are not one (body bytes, PostgreSQL, Redis, TLS, gRPC), the connection stays unknown and is not
 peeked again. Each end decides on its own and still skips its first exchange after adoption (`ADOPT_WAIT`): a request
 whose first segment arrived before the probe would be timed from a later one. So a pooled HTTP/1.1 connection older than
-the probe loses one exchange at the server end and two at the client end. Methods with a hyphen or longer than 15
+the probe loses one exchange at the server end and two at the client end. The server confirms before it times the
+reply. The client times a reply before it reads it, so the exchange that decides it counts as unknown; when the
+decision is made at the first request after adoption, that exchange is the one already skipped, so nothing more is
+lost. Methods with a hyphen or longer than 15
 letters (some WebDAV ones), HTTP/1.x over TLS, HTTP/2 and other protocols stay unknown on adopted connections; each edge
 reports their share.
 
@@ -312,8 +320,8 @@ per period, entered into Kaplan–Meier at the bucket midpoints.
   counted as overflow. A socket that cannot be tracked (storage cap, failed allocation) is marked in a second,
   one-byte socket-storage map and counted once. Worst case about 8192 × (434 ×
   4 B + element overhead) ≈ 15 MiB per map, ≈ 90 MiB for six.
-- Line buffers: two per CPU, 512 bytes each, for the request-line check of adopted connections, one for the send
-  program and one for the receive program. A program does not run again on a CPU while it is preempted there (the
+- Line buffers: two per CPU, 512 bytes each, for the request-line and status-line checks of adopted connections, one
+  for the send program and one for the receive program. A program does not run again on a CPU while it is preempted there (the
   trampoline counts a recursion miss), but the other program can, hence two.
 - Gather buffers: 4096 × 4 KiB (16 MiB) for undecided sockets (2 KiB of data; the buffer is twice that so the
   verifier can bound a read at a variable offset), plus a hash of saved `tcp_recvmsg` buffer pointers
@@ -334,7 +342,8 @@ per period, entered into Kaplan–Meier at the bucket midpoints.
   overrun would land on the probe's Go side; newer kernels fail the creation instead.
 - Coverage counters per container: sockets by role, adopted, untracked, ignored (loopback, same pod), not covered by
   reason, greetings, goodbye closes, half-closes, map overflows, event ring-buffer drops; adopted connections later
-  decided as HTTP/1.x (`adopted_http1`; each is also in `proto_unknown`, which counts every adopted connection once).
+  decided as HTTP/1.x and confirmed by a reply (`adopted_http1`; each is also in `proto_unknown`, which counts every
+  adopted connection once).
 - Map memory is charged to the probe's memory cgroup. With the Go side's previous snapshot and read buffers the
   worst case is about 90 MiB of histograms, 16 MiB of event ring buffer, 16 MiB of gather buffers, 5 MiB of saved pointers and 80 MiB of
 socket storage (≈ 207 MiB), plus the Go side. The probe requests memory equal to its 768Mi limit (so it is not an early eviction
@@ -519,8 +528,10 @@ the probe says that the function's trampoline is full; the node is reported unco
   measured, not left unknown.
 - **Kernel, without Kubernetes** (`make e2e-lite`): real traffic through the probe on the running kernel, checked
   against exact totals: timeouts, a callee that drops the connection, goodbyes, and connections opened before the
-  probe (HTTP/1.1 ones to a Go server and to one that blocks in read, decided at both ends: the server end measured
-  from its second exchange, the client end from its third; a line protocol without an HTTP version left unknown). Pass: inferred timeouts within max(5%, 5 ms) of
+  probe (HTTP/1.1 ones to a Go server, to one that blocks in read, and from a client whose reader thread is blocked in
+  read, decided at both ends: the server end measured from its second exchange, the client end from its third; a line
+  protocol without an HTTP version, and HTTP/1.1
+  request lines answered with a Redis reply, left unknown at both ends). Pass: inferred timeouts within max(5%, 5 ms) of
   configured; Istio mTLS between sidecars measured to show which TLS version and
   ALPN it negotiates and what that does to coverage; time-to-respond within 10% of the callee's own measurement; every planted
   inversion and budget violation reported; none in the correctly configured control run.
@@ -528,7 +539,9 @@ the probe says that the function's trampoline is full; the node is reported unco
   arm64; one x86-64 kernel booted with `lockdown=confidentiality`.
 - **Overhead**: wrk against nginx with and without the probe, plus a receive-heavy case (the `tcp_recvmsg` hooks
   return after one storage lookup once a connection's protocol is decided, and an adopted connection is peeked at
-  most once per request until it is decided or has had eight tries); published per-event cost and BPF map memory.
+  most once per request until it is decided or has had eight tries, then the server once per reply until a reply
+  confirms it; an adopted client connection saves each read until a reply confirms it or it is given up);
+  published per-event cost and BPF map memory.
 
 ## Future work: retries
 Retry amplification was in the first designs and was removed from v1 after four reviewed attempts, each of which
@@ -730,3 +743,9 @@ termination grace period.
 - servers that block in read were never decided (their read is entered before the request arrives) → the receive
   peek is saved in any state and judged at the exit;
 - one per-CPU line buffer could be overwritten by the other program on a preemptible kernel → one slot per program.
+
+**v31** (follow-up to v30's open risk):
+- a send or a read that starts inside an h2c frame carrying plaintext HTTP/1.1 could decide an HTTP/2 connection as
+  HTTP/1.x → the decision is confirmed by the reply's status line, and stays "unknown" until then; the client's
+  reply read is saved also when entered before the request (a reader thread), which a review found would otherwise
+  be judged in the middle of the reply.
