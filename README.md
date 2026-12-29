@@ -39,7 +39,17 @@ Findings:
 You need Kubernetes 1.30 or later, and cluster-admin once, to install the namespace and admission policies. After
 that, running sessions needs only the role in `rbac.yaml`. Check the node requirements below first.
 
-**1. The plugin**, on each machine that runs sessions. Pick a version from the
+**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/), add this repository
+as a plugin index once, then install from it. `kubectl krew upgrade deadlines` gets later releases, once the
+cluster-admin has added the new release's image digest (`docs/install.md`, step 4): until then its probes are refused.
+
+```sh
+kubectl krew index add deadlines https://github.com/shirzady1934/kubectl-deadlines.git
+kubectl krew install deadlines/deadlines
+kubectl deadlines version
+```
+
+Without Krew, pick a version from the
 [releases](https://github.com/shirzady1934/kubectl-deadlines/releases) and your platform (`linux` or `darwin`, with
 `amd64` or `arm64`). On Linux and macOS:
 
@@ -156,7 +166,8 @@ kernel, in a privileged container. `make dist` writes the release archives and `
 workflow does.
 
 Pushing a `v*` tag runs `.github/workflows/ci.yml` on it, and when that passes, `.github/workflows/release.yml`: the
-probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release.
+probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release, which includes the Krew manifest
+`deadlines.yaml`. Copy that file to `plugins/deadlines.yaml` and commit it: Krew users get the release from there.
 
 ## License
 

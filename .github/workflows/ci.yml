@@ -27,7 +27,7 @@ jobs:
       # The CLI is released for macOS and Windows too (make dist), the probe
       # for linux/arm64.
       - run: GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOARCH=arm64 go vet ./...
-      - run: make dist VERSION=ci PROBE_IMAGE=example.invalid/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      - run: make dist VERSION=v0.0.0-ci PROBE_IMAGE=example.invalid/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
   load:
     runs-on: ubuntu-latest

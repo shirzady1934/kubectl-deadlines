@@ -41,7 +41,7 @@ image:
 # The release files in dist/: a CLI archive per platform (the binary, LICENSE,
 # README.md), install.yaml allowing PROBE_IMAGE's digest under the key
 # $(VERSION) (so a later release's digest is added next to it, not over it),
-# rbac.yaml, SHA256SUMS.
+# rbac.yaml, SHA256SUMS, and the Krew manifest deadlines.yaml.
 DIGEST = $(lastword $(subst @, ,$(PROBE_IMAGE)))
 dist:
 	@case "$(PROBE_IMAGE)" in *@sha256:*) ;; *) echo "PROBE_IMAGE must be ref@sha256:..." >&2; exit 1;; esac
@@ -59,7 +59,15 @@ dist:
 	sed 's|^  current: "sha256:REPLACE_WITH_THE_RELEASE_DIGEST"$$|  $(VERSION): "$(DIGEST)"|' deploy/install.yaml > dist/install.yaml
 	grep -q '^  $(VERSION): "$(DIGEST)"$$' dist/install.yaml
 	cp deploy/rbac.yaml dist/
-	cd dist && if command -v sha256sum >/dev/null; then sha256sum * ; else shasum -a 256 * ; fi > SHA256SUMS
+	# SHA256SUMS is written twice: first for the archives, which the Krew
+	# manifest is made from, then again to cover the manifest as well. Each
+	# time the file list is taken before SHA256SUMS is written, so it never
+	# lists itself.
+	cd dist && files=$$(ls) && if command -v sha256sum >/dev/null; then sha256sum $$files; \
+		else shasum -a 256 $$files; fi > SHA256SUMS
+	$(GO) run ./hack/krewmanifest -version $(VERSION) -sums dist/SHA256SUMS > dist/deadlines.yaml
+	cd dist && files=$$(ls | grep -vx SHA256SUMS) && if command -v sha256sum >/dev/null; then sha256sum $$files; \
+		else shasum -a 256 $$files; fi > SHA256SUMS
 
 clean:
 	rm -rf $(BIN) dist

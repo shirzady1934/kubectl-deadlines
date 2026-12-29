@@ -76,5 +76,7 @@ jobs:
           New install: apply this release's install.yaml and rbac.yaml (docs/install.md), then put \`kubectl-deadlines\` from the archive for your platform on your PATH.
 
           Upgrade: add the digest next to the old one before upgrading the plugin (docs/install.md, step 4):
-          \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`"
+          \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`
+
+          Krew: deadlines.yaml is this release's Krew manifest; it reaches Krew users once it is committed as plugins/deadlines.yaml."
           gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes "$notes"
