@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -155,8 +156,22 @@ func print(w io.Writer, format string, h report.Header, r *analysis.Report) erro
 	case "dot":
 		return report.Dot(w, h, r)
 	default:
+		h.Width = termWidth(w)
 		return report.Table(w, h, r)
 	}
+}
+
+// termWidth is the table's width: the terminal's, or piped, $COLUMNS or 120.
+func termWidth(w io.Writer) int {
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if wd, _, err := term.GetSize(int(f.Fd())); err == nil && wd > 0 {
+			return wd
+		}
+	}
+	if c, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && c > 0 {
+		return c
+	}
+	return 120
 }
 
 // origin identifies this machine and user, so cleanup's default touches only

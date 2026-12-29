@@ -82,23 +82,40 @@ const (
 
 // EdgeReport is everything reported for one edge.
 type EdgeReport struct {
-	Key          EdgeKey            `json:"edge"`
-	Sides        string             `json:"sides"` // "both", "caller only", "callee only"
-	Requests     uint64             `json:"requests"`
-	P50          Dur                `json:"p50,omitempty"`
-	P99          Dur                `json:"p99,omitempty"`
-	Abandons     uint64             `json:"abandonments"`
-	Failures     map[string]uint64  `json:"failures,omitempty"`
-	Timeouts     []ModeJSON         `json:"timeouts,omitempty"`
-	TimeoutNote  string             `json:"timeout_note,omitempty"`
-	CallerLeft   *LeftFinding       `json:"caller_left,omitempty"`
-	Inversions   []InversionFinding `json:"inversion,omitempty"`
-	UnknownShare float64            `json:"protocol_unknown_share,omitempty"`
+	Key         EdgeKey           `json:"edge"`
+	Sides       string            `json:"sides"` // "both", "caller only", "callee only"
+	Requests    uint64            `json:"requests"`
+	P50         Dur               `json:"p50,omitempty"`
+	P99         Dur               `json:"p99,omitempty"`
+	Abandons    uint64            `json:"abandonments"`
+	Failures    map[string]uint64 `json:"failures,omitempty"`
+	Timeouts    []ModeJSON        `json:"timeouts,omitempty"`
+	TimeoutNote string            `json:"timeout_note,omitempty"`
+	// TimeoutWhy says why no timeout was inferred, and LongestCompleted is
+	// the longest completed request for WhyNoneSeen: the table formats them,
+	// TimeoutNote says it in a sentence.
+	TimeoutWhy       TimeoutReason      `json:"timeout_reason,omitempty"`
+	LongestCompleted Dur                `json:"longest_completed,omitempty"`
+	CallerLeft       *LeftFinding       `json:"caller_left,omitempty"`
+	Inversions       []InversionFinding `json:"inversion,omitempty"`
+	UnknownShare     float64            `json:"protocol_unknown_share,omitempty"`
 	// Propagated is the share of the abandonments that followed one of the
 	// caller's own callers leaving it (the caller cancels its call then).
 	Propagated float64  `json:"propagated_share,omitempty"`
 	Notes      []string `json:"notes,omitempty"`
 }
+
+// TimeoutReason is why no timeout was inferred on an edge.
+type TimeoutReason string
+
+const (
+	WhyUnknownProtocol TimeoutReason = "unknown_protocol"
+	WhyNoRequests      TimeoutReason = "no_completed_requests"
+	WhyNoneSeen        TimeoutReason = "none_seen"
+	WhyTooFewAbandons  TimeoutReason = "too_few_abandons"
+	WhyVaried          TimeoutReason = "varied"
+	WhyNotCovered      TimeoutReason = "not_covered"
+)
 
 // Dur prints as a duration string in JSON.
 type Dur time.Duration
@@ -1093,15 +1110,18 @@ func (a *analyzer) findings() *Report {
 			// Only connections whose protocol is unknown (most often opened
 			// before the probe started): nothing was measured.
 			er.TimeoutNote = "not measured: protocol unknown (connections opened before the probe started, or not interpretable)"
+			er.TimeoutWhy = WhyUnknownProtocol
 		case done.Total() == 0 && e.abandon.Total() == 0:
-			er.TimeoutNote = "no completed requests"
+			er.TimeoutNote, er.TimeoutWhy = "no completed requests", WhyNoRequests
 		case e.abandon.Total() == 0 && e.clientSide:
-			er.TimeoutNote = fmt.Sprintf("no timeout observed (longest completed request %v)",
-				hist.Upper(done.MaxBucket()))
+			er.LongestCompleted = Dur(hist.Upper(done.MaxBucket()))
+			er.TimeoutNote = fmt.Sprintf("no timeout observed (longest completed request %v)", time.Duration(er.LongestCompleted))
+			er.TimeoutWhy = WhyNoneSeen
 		case e.abandon.Total() < a.opt.MinAbandons:
 			er.TimeoutNote = fmt.Sprintf("%d abandonments, fewer than --min-abandons", e.abandon.Total())
+			er.TimeoutWhy = WhyTooFewAbandons
 		default:
-			er.TimeoutNote = "abandons at varied times (no single timeout)"
+			er.TimeoutNote, er.TimeoutWhy = "abandons at varied times (no single timeout)", WhyVaried
 		}
 		// Finding 1.
 		if lf := a.leftFinding(e, modes); lf != nil {
@@ -1129,7 +1149,7 @@ func (a *analyzer) findings() *Report {
 		if a.tl.IsNotCovered(k.Callee, k.Port) || a.podPortNotCovered(e) {
 			er.Notes = append(er.Notes, "port declared HTTP/2, gRPC or a mesh tunnel: not covered (requests are multiplexed)")
 			er.Timeouts, er.Inversions, er.CallerLeft = nil, nil, nil
-			er.TimeoutNote = "not covered"
+			er.TimeoutNote, er.TimeoutWhy, er.LongestCompleted = "not covered", WhyNotCovered, 0
 		}
 		if e.merged {
 			for i := range er.Inversions {

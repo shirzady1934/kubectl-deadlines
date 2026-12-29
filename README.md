@@ -22,17 +22,43 @@ What a session looks like (the numbers are illustrative):
 ```text
 $ kubectl deadlines observe -n shop --for 10m
 Plan for session 3f9a21c0:
-  observe 14 pods on 3 nodes for 10m0s
+  observe 14 pods on 3 nodes for 10m0s (from about 20s after the Jobs start)
   create 3 probe Jobs in namespace kubectl-deadlines, image …@sha256:…
   traffic metadata (peer addresses, ports, timings; no payload) of EVERY pod on those nodes leaves the nodes
 Proceed? [y/N] y
 …
-Findings:
-  [!] TIMEOUT INVERSION  shop/Deployment/checkout → shop/svc/payments:80
-      caller gives up at 1.00s; 3.1% of this caller's requests still run past t*=950.0ms on the callee (95% CI 2.6%–3.7%)
-  [!] WASTED WORK  shop/Deployment/checkout → shop/svc/payments:80
-      3.0% of requests outlive their caller; callee's first reaction a median 2.00s after the caller left
+Findings (2):
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ TIMEOUT INVERSION                                                                                │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ shop/Deployment/checkout → shop/svc/payments:80                                                  │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ the caller gives up at 1.00s; 3.1% of its requests still run past t*=950.0ms on the callee (95%  │
+│ CI 2.6%–3.7%, 17589 known, 1052 censored)                                                        │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Fix: raise the caller's timeout above the callee's tail, or cut the tail                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ WASTED WORK                                                                                      │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ shop/Deployment/checkout → shop/svc/payments:80                                                  │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 3.0% of requests outlive their caller (547); the callee's first reaction comes a median 2.00s    │
+│ after the caller left (responded 97.0%, closed 3.0%, still open 0.0%)                            │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Fix: stop work when the caller disconnects; propagate deadlines                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+Edges:
+┌──────────────────────────┬──────────┬─────────┬───────┬───────────┬───────────────┬─────────────────────┬───────────┐
+│ CALLER → CALLEE          │ REQUESTS │     P50 │   P99 │ ABANDONED │ TIMEOUT       │ CALLER LEFT         │ INVERSION │
+├──────────────────────────┼──────────┼─────────┼───────┼───────────┼───────────────┼─────────────────────┼───────────┤
+│ shop/Deployment/checkout │   18,234 │ 412.0ms │ 1.12s │       565 │ 1.00s (96.3%) │ 3.0%: keeps working │ INVERSION │
+│ → shop/svc/payments:80   │          │         │       │           │               │                     │           │
+└──────────────────────────┴──────────┴─────────┴───────┴───────────┴───────────────┴─────────────────────┴───────────┘
 ```
+
+The tables fit the terminal, or `$COLUMNS` (120 when unset) when the output is piped; `-o json` has every number.
 
 ## Install
 
