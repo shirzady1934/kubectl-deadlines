@@ -36,10 +36,81 @@ Findings:
 
 ## Install
 
-From a [release](https://github.com/shirzady1934/kubectl-deadlines/releases): put `kubectl-deadlines` from the archive
-for your platform (Linux, macOS, Windows) on your `PATH`, so `kubectl deadlines` finds it, and apply that release's
-`install.yaml`, which allows its probe image, and `rbac.yaml` (`docs/install.md`). Each release lists the probe image
-digest the plugin uses by default, and `SHA256SUMS` for the archives.
+You need Kubernetes 1.30 or later, and cluster-admin once, to install the namespace and admission policies. After
+that, running sessions needs only the role in `rbac.yaml`. Check the node requirements below first.
+
+**1. The plugin**, on each machine that runs sessions. Pick a version from the
+[releases](https://github.com/shirzady1934/kubectl-deadlines/releases) and your platform (`linux` or `darwin`, with
+`amd64` or `arm64`). On Linux and macOS:
+
+```sh
+VERSION=v0.1.0 PLATFORM=linux_amd64
+BASE=https://github.com/shirzady1934/kubectl-deadlines/releases/download/$VERSION
+NAME=kubectl-deadlines_${VERSION}_${PLATFORM}
+curl -fsSLO "$BASE/$NAME.tar.gz" &&
+  curl -fsSL "$BASE/SHA256SUMS" | grep " $NAME.tar.gz\$" | sha256sum -c - &&
+  tar -xzf "$NAME.tar.gz" &&
+  sudo install "$NAME/kubectl-deadlines" /usr/local/bin/ &&
+  kubectl deadlines version
+```
+
+Each step runs only if the one before it worked, so a failed download or checksum stops before `sudo`. The last
+command prints the version and the probe image the plugin runs. On macOS, use `shasum -a 256 -c -` for
+`sha256sum -c -`. Any directory on your `PATH` works; `kubectl` finds the plugin by its name.
+
+On Windows, download `kubectl-deadlines_<version>_windows_amd64.tar.gz` and `SHA256SUMS`, compare
+`certutil -hashfile <archive> SHA256` with its line in `SHA256SUMS`, unpack it with `tar -xzf <archive>`, and put
+`kubectl-deadlines.exe` on your `PATH`. On macOS, an archive downloaded with a browser instead of `curl` is
+quarantined: run `xattr -d com.apple.quarantine kubectl-deadlines` once.
+
+**2. The cluster side**, once per cluster, as cluster-admin, with the same version as the plugin:
+
+```sh
+VERSION=v0.1.0
+BASE=https://github.com/shirzady1934/kubectl-deadlines/releases/download/$VERSION
+kubectl apply -f "$BASE/install.yaml"
+kubectl apply -f "$BASE/rbac.yaml"
+```
+
+`install.yaml` creates the `kubectl-deadlines` namespace and two admission policies, which allow only this release's
+probe image to run there; `rbac.yaml` creates the `kubectl-deadlines-user` roles. Then give the roles to the people
+who will run sessions: set `GROUP` to their group instead of `your-group` (or use `--user=` instead of `--group=`).
+Grant them only to people you would trust with node root on the observed nodes (`docs/rbac.md` says why):
+
+```sh
+GROUP=your-group
+kubectl create clusterrolebinding kubectl-deadlines-user --clusterrole=kubectl-deadlines-user --group="$GROUP"
+kubectl -n kube-node-lease create rolebinding kubectl-deadlines-user --role=kubectl-deadlines-user --group="$GROUP"
+kubectl -n kubectl-deadlines create rolebinding kubectl-deadlines-user --role=kubectl-deadlines-user --group="$GROUP"
+```
+
+**3. A first session:**
+
+```sh
+kubectl deadlines observe -n my-namespace --for 5m
+```
+
+It prints the plan (which nodes get a probe, and what leaves them) and asks before it starts. The probe image is
+pulled from ghcr.io, by the digest `kubectl deadlines version` prints. If your nodes pull from a mirror, copy the
+whole multi-platform image with a tool that keeps its digest, such as `crane copy` or `skopeo copy --all
+--preserve-digests`, and pass it as `--image <mirror>/kubectl-deadlines-probe@sha256:<that digest>`: `install.yaml`
+already allows that digest. `docker pull` and `docker push` copy one platform only, under another digest, which
+`install.yaml` does not allow.
+
+Upgrades, mutating webhooks and other namespaces: `docs/install.md`.
+
+**Uninstall**, with the version that was installed: first the finished probe Jobs of every machine, then what the
+install created. Deleting the `kubectl-deadlines` namespace also stops any running probe and removes the role binding
+in it.
+
+```sh
+VERSION=v0.1.0
+BASE=https://github.com/shirzady1934/kubectl-deadlines/releases/download/$VERSION
+kubectl deadlines cleanup --all
+kubectl delete -f "$BASE/rbac.yaml" -f "$BASE/install.yaml"
+kubectl delete clusterrolebinding kubectl-deadlines-user
+kubectl -n kube-node-lease delete rolebinding kubectl-deadlines-user
+```
 
 ## Commands
 
@@ -53,7 +124,7 @@ digest the plugin uses by default, and `SHA256SUMS` for the archives.
 
 ## Requirements
 
-- Kubernetes ≥ 1.30; `deploy/install.yaml` and `deploy/rbac.yaml` applied (`docs/install.md`, `docs/rbac.md`).
+- Kubernetes ≥ 1.30 (Install above).
 - Linux nodes with BTF: x86-64 ≥ 5.15; arm64 ≥ 6.0, not tested yet (the image is built for it, but the probe has not
   been loaded on an arm64 kernel). Kernel lockdown (`confidentiality`) is fine: the probe never reads kernel memory
   through `bpf_probe_read_kernel` (`make check-bpf` enforces it). CI (`.github/workflows/ci.yml`) loads the probe on
@@ -73,12 +144,16 @@ other. The session file is written with mode 0600.
 ## Build
 
 ```sh
-make generate   # bpf2go: needs clang
+make generate
 make build test check-bpf
-make e2e-lite   # the probe against real traffic on this machine's kernel, in a privileged container
+make e2e-lite
 make image
-make dist VERSION=v1.2.3 PROBE_IMAGE=<ref@sha256:…>   # release archives and install.yaml, as the release workflow does
+make dist VERSION=v1.2.3 PROBE_IMAGE=<ref@sha256:…>
 ```
+
+`make generate` runs bpf2go and needs clang. `make e2e-lite` runs the probe against real traffic on this machine's
+kernel, in a privileged container. `make dist` writes the release archives and `install.yaml`, as the release
+workflow does.
 
 Pushing a `v*` tag runs `.github/workflows/ci.yml` on it, and when that passes, `.github/workflows/release.yml`: the
 probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release.
