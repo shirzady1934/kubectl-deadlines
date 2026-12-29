@@ -64,8 +64,10 @@ func Inspect(kspec *btf.Spec) (Kernel, error) {
 	return k, nil
 }
 
-// Load loads the probe and attaches every program.
-func Load() (*Loaded, error) {
+// Load loads the probe and attaches every program. logLevel is the verifier
+// log's level on every load: ebpf.LogLevelStats puts each program's statistics
+// in its VerifierLog; 0 keeps the log for a rejection only.
+func Load(logLevel ebpf.LogLevel) (*Loaded, error) {
 	kspec, err := btf.LoadKernelSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load kernel BTF: %w", err)
@@ -89,7 +91,7 @@ func Load() (*Loaded, error) {
 		delete(spec.Programs, "on_fastopen_add_skb")
 	}
 	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{KernelTypes: kspec, LogSizeStart: 1 << 22},
+		Programs: ebpf.ProgramOptions{KernelTypes: kspec, LogLevel: logLevel, LogSizeStart: 1 << 22},
 	})
 	if err != nil {
 		var ve *ebpf.VerifierError

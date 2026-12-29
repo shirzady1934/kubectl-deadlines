@@ -85,7 +85,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := r.clock(); err != nil {
 		return r.fail(err)
 	}
-	l, err := Load()
+	l, err := Load(0)
 	if err != nil {
 		return r.fail(err)
 	}

@@ -45,7 +45,8 @@ Findings:
 
 - Kubernetes ≥ 1.30; `deploy/install.yaml` and `deploy/rbac.yaml` applied (`docs/install.md`, `docs/rbac.md`).
 - Linux nodes with BTF: x86-64 ≥ 5.15, arm64 ≥ 6.0. Kernel lockdown (`confidentiality`) is fine: the probe never reads
-  kernel memory through `bpf_probe_read_kernel` (`make check-bpf` enforces it).
+  kernel memory through `bpf_probe_read_kernel` (`make check-bpf` enforces it). CI (`.github/workflows/ci.yml`) loads
+  the probe on x86-64 5.15, 6.1, 6.6, 6.12, 6.18 and 7.2 (little-vm-helper's newest); arm64 is checked by hand.
 - What it costs: each probe requests 100m CPU and 768Mi memory (its eBPF maps' worst case is about 207 MiB), and
   sends at most 2 MiB of log per minute (`--max-total-rate` caps the total). The CLI's identity watches of Pods,
   EndpointSlices, Services and Nodes are cluster-wide: on a large cluster they are its main memory and API cost.

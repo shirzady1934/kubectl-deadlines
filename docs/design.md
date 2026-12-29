@@ -536,7 +536,9 @@ the probe says that the function's trampoline is full; the node is reported unco
   ALPN it negotiates and what that does to coverage; time-to-respond within 10% of the callee's own measurement; every planted
   inversion and budget violation reported; none in the correctly configured control run.
 - **Kernel matrix** (little-vm-helper): 5.15, 6.1, 6.6, 6.12, 6.18, newest 7.x on x86-64; 6.1, 6.12, newest 7.x on
-  arm64; one x86-64 kernel booted with `lockdown=confidentiality`.
+  arm64; one x86-64 kernel booted with `lockdown=confidentiality`. `.github/workflows/ci.yml` runs the x86-64 ones
+  (`hack/loadcheck.go`: load, attach, and the verifier's instruction count per program, failing above 80% of its 1M
+  limit; 7.2 is the newest kernel little-vm-helper has an image for); arm64 and the lockdown kernel are run by hand.
 - **Overhead**: wrk against nginx with and without the probe, plus a receive-heavy case (the `tcp_recvmsg` hooks
   return after one storage lookup once a connection's protocol is decided, and an adopted connection is peeked at
   most once per request until it is decided or has had eight tries, then the server once per reply until a reply
@@ -749,3 +751,5 @@ termination grace period.
   HTTP/1.x → the decision is confirmed by the reply's status line, and stays "unknown" until then; the client's
   reply read is saved also when entered before the request (a reader thread), which a review found would otherwise
   be judged in the middle of the reply.
+- the kernel matrix had no runner, and the probe had been loaded on 7.3 only → a CI workflow for the x86-64 kernels,
+  printing each program's verifier instruction count.

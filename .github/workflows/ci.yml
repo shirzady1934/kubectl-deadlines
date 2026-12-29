@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# test: the unit tests and check-bpf. e2e-lite: the probe against real traffic
+# on the runner's kernel. load: in a little-vm-helper VM per x86-64 kernel of
+# the support matrix (docs/design.md, "Verification"), hack/loadcheck.go loads
+# and attaches the probe and fails when a program nears the verifier's limit.
+# 7.2 is the newest kernel lvh has an image for. arm64 and the lockdown kernel
+# are not in this matrix.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - run: make test check-bpf
+
+  load:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["5.15-main", "6.1-main", "6.6-main", "6.12-main", "6.18-main", "7.2-main"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build -o bin/loadcheck hack/loadcheck.go
+      - uses: cilium/little-vm-helper@fc2d453af4bd06dabf69db583d5dcf1df7918928 # v0.0.35
+        with:
+          test-name: load-${{ matrix.kernel }}
+          image: kind
+          image-version: ${{ matrix.kernel }}
+          host-mount: ./
+          install-dependencies: "true"
+          cmd: |
+            uname -r
+            /host/bin/loadcheck
+
+  e2e-lite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - run: make e2e-lite
