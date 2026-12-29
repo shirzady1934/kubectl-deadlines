@@ -188,6 +188,8 @@ struct gather {
 
 struct line {
 	__u8 b[HTTP1_LINE];
+	__u32 n;   /* the bytes read, and */
+	__u32 end; /* the line end, through memory (request_line_in) */
 };
 
 struct listen_key {
@@ -886,23 +888,20 @@ done:
  * status line (confirm_reply).
  */
 /*
- * The request-line check as two global functions, which the verifier checks
- * once each on their own. Inlined, the 512-byte scan was checked again from
- * every state of the caller, and the rest of the check once per line end it
- * found: over 70% of the send and receive programs' 1M-instruction limit.
+ * The request-line check, with the bytes read and the line end passed through
+ * the map value: the verifier does not track values in map memory. Each exit
+ * from the scan teaches it something different (where the line ends, that n is
+ * past it), so without this the rest of the check is verified once per byte
+ * the scan can stop at: over 70% of the send and receive programs' limit of 1M
+ * instructions. Every read in the check is masked, so any value is safe. Not
+ * global functions, which verify once each: 6.6 and 6.12 rejected the
+ * programs that called them.
  */
-__noinline int line_end_in(struct line *l, __u32 n)
+static __always_inline bool request_line_in(struct line *l, __u32 n)
 {
-	if (!l)
-		return HTTP1_LINE;
-	return http1_line_end(l->b, n);
-}
-
-__noinline int request_line_in(struct line *l, __u32 n)
-{
-	if (!l)
-		return 0;
-	return http1_line_ok(l->b, n, line_end_in(l, n));
+	l->n = n;
+	l->end = http1_line_end(l->b, n);
+	return http1_line_ok(l->b, *(volatile __u32 *)&l->n, *(volatile __u32 *)&l->end);
 }
 
 static __always_inline void redecide(struct skst *st, __u32 slot, void *ubuf, __u64 len)

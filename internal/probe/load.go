@@ -96,7 +96,8 @@ func Load(logLevel ebpf.LogLevel) (*Loaded, error) {
 	if err != nil {
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
-			return nil, fmt.Errorf("verifier rejected the probe: %+v", ve)
+			// err names the program; ve's %+v is the verifier log's tail.
+			return nil, fmt.Errorf("verifier rejected the probe: %v\n%+v", err, ve)
 		}
 		return nil, fmt.Errorf("load probe: %w", err)
 	}

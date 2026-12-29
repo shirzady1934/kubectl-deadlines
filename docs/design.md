@@ -755,5 +755,6 @@ termination grace period.
 - the kernel matrix had no runner, and the probe had been loaded on 7.3 only → a CI workflow for the x86-64 kernels,
   printing each program's verifier instruction count.
 - the first verifier counts showed the send and receive programs at 72% of the 1M-instruction limit on 7.3, little
-  room for 5.15's weaker pruning: the inlined request-line scan was checked again from every caller state → the scan
-  and the rest of the check are global functions, checked once each (about 20% now).
+  room for 5.15's weaker pruning: each exit from the request-line scan taught the verifier a different line end and
+  length, so the rest of the check was verified once per byte → both go through the map value, which the verifier
+  does not track (about 20% now; global functions, tried first, were rejected on 6.6 and 6.12).

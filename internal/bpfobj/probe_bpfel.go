@@ -56,8 +56,10 @@ type ProbeHistKey struct {
 }
 
 type ProbeLine struct {
-	_ structs.HostLayout
-	B [512]uint8
+	_   structs.HostLayout
+	B   [512]uint8
+	N   uint32
+	End uint32
 }
 
 type ProbeListenKey struct {
