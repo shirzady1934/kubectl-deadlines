@@ -182,11 +182,13 @@ kernel, in a privileged container. `make dist` writes the release archives and `
 workflow does.
 
 Pushing a `v*` tag runs `.github/workflows/ci.yml` on it, and when that passes, `.github/workflows/release.yml`: the
-probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release, which includes the Krew manifest
-`deadlines.yaml`. A release reaches Krew users once that manifest is merged into krew-index (a pull request to
-kubernetes-sigs/krew-index). `plugins/deadlines.yaml` here serves only those who added this repository as a Krew
-index before the plugin was in krew-index; they move to it with `kubectl krew uninstall deadlines`,
-`kubectl krew install deadlines` and `kubectl krew index remove deadlines`.
+probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release, then krew-release-bot's pull request
+that updates the plugin in kubernetes-sigs/krew-index. A tag with a `-` (`v1.2.3-rc1`) is released as a prerelease
+and does not go to Krew. The Krew manifest's text is in `.krew.yaml`, the bot's template; the release's
+`deadlines.yaml` is that template rendered the way the bot renders it. A release reaches Krew users once the bot's
+pull request is merged. `plugins/deadlines.yaml` here, updated by hand from the release's `deadlines.yaml`, serves
+only those who added this repository as a Krew index before the plugin was in krew-index; they move with
+`kubectl krew uninstall deadlines`, `kubectl krew install deadlines` and `kubectl krew index remove deadlines`.
 
 ## License
 

@@ -41,7 +41,8 @@ image:
 # The release files in dist/: a CLI archive per platform (the binary, LICENSE,
 # README.md), install.yaml allowing PROBE_IMAGE's digest under the key
 # $(VERSION) (so a later release's digest is added next to it, not over it),
-# rbac.yaml, SHA256SUMS, and the Krew manifest deadlines.yaml.
+# rbac.yaml, SHA256SUMS, and the Krew manifest deadlines.yaml: .krew.yaml rendered
+# as krew-release-bot renders it, the copy plugins/deadlines.yaml is updated from.
 DIGEST = $(lastword $(subst @, ,$(PROBE_IMAGE)))
 dist:
 	@case "$(PROBE_IMAGE)" in *@sha256:*) ;; *) echo "PROBE_IMAGE must be ref@sha256:..." >&2; exit 1;; esac

@@ -3,7 +3,8 @@
 # After ci.yml passes on a pushed v* tag: the probe image for linux/amd64 and
 # linux/arm64 on ghcr.io, then a GitHub release with the CLI archives (built
 # with that image's digest as their default), install.yaml allowing the digest,
-# rbac.yaml and SHA256SUMS. A new ghcr.io package is private: make it public
+# rbac.yaml and SHA256SUMS; then krew-release-bot opens the krew-index pull
+# request for the release. A new ghcr.io package is private: make it public
 # once, in the package's settings, before anyone outside can pull it.
 name: release
 
@@ -78,5 +79,24 @@ jobs:
           Upgrade: a cluster-admin runs \`kubectl deadlines install\` with the new plugin (it keeps the old digest allowed), or adds the digest by hand (docs/install.md, step 4):
           \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`
 
-          Krew: deadlines.yaml is this release's Krew manifest; it reaches Krew users once it is merged into kubernetes-sigs/krew-index."
-          gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes "$notes"
+          Krew: deadlines.yaml is this release's Krew manifest; unless the tag has a - (a prerelease), krew-release-bot opens its pull request to kubernetes-sigs/krew-index, and Krew users get the release once it is merged."
+          # A tag with a "-" (v1.2.3-rc1) is a prerelease: it does not go to Krew.
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes "$notes" "${prerelease[@]}"
+
+  # Opens the pull request that updates the plugin in kubernetes-sigs/krew-index, from
+  # .krew.yaml: the bot downloads the release's archives for their checksums. A job of its
+  # own, so a failed run can be re-run without creating the release again. The tag is passed
+  # because a workflow_run's GITHUB_REF is the default branch, not the tag.
+  krew:
+    needs: release
+    if: ${{ !contains(github.event.workflow_run.head_branch, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: rajatjindal/krew-release-bot@c970b8a8f6dbc2f2285a26e3ae160903b87002c3 # v0.0.51
+        with:
+          krew_plugin_release_tag: ${{ github.event.workflow_run.head_branch }}
