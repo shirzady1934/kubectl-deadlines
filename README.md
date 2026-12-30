@@ -65,15 +65,15 @@ The tables fit the terminal, or `$COLUMNS` (120 when unset) when the output is p
 You need Kubernetes 1.30 or later, and cluster-admin once, to install the namespace and admission policies. After
 that, running sessions needs only the role in `rbac.yaml`. Check the node requirements below first.
 
-**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/), add this repository
-as a plugin index once, then install from it. `kubectl krew upgrade deadlines` gets later releases; a cluster-admin
-then runs the new release's `kubectl deadlines install` (step 2): until then the new plugin's probes are refused.
+**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/):
 
 ```sh
-kubectl krew index add deadlines https://github.com/shirzady1934/kubectl-deadlines.git
-kubectl krew install deadlines/deadlines
+kubectl krew install deadlines
 kubectl deadlines version
 ```
+
+`kubectl krew upgrade deadlines` gets later releases; a cluster-admin then runs the new release's
+`kubectl deadlines install` (step 2): until then the new plugin's probes are refused.
 
 Without Krew, pick a version from the
 [releases](https://github.com/shirzady1934/kubectl-deadlines/releases) and your platform (`linux` or `darwin`, with
@@ -183,7 +183,10 @@ workflow does.
 
 Pushing a `v*` tag runs `.github/workflows/ci.yml` on it, and when that passes, `.github/workflows/release.yml`: the
 probe image for linux/amd64 and linux/arm64 on ghcr.io, then the GitHub release, which includes the Krew manifest
-`deadlines.yaml`. Copy that file to `plugins/deadlines.yaml` and commit it: Krew users get the release from there.
+`deadlines.yaml`. A release reaches Krew users once that manifest is merged into krew-index (a pull request to
+kubernetes-sigs/krew-index). `plugins/deadlines.yaml` here serves only those who added this repository as a Krew
+index before the plugin was in krew-index; they move to it with `kubectl krew uninstall deadlines`,
+`kubectl krew install deadlines` and `kubectl krew index remove deadlines`.
 
 ## License
 

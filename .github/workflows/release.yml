@@ -78,5 +78,5 @@ jobs:
           Upgrade: a cluster-admin runs \`kubectl deadlines install\` with the new plugin (it keeps the old digest allowed), or adds the digest by hand (docs/install.md, step 4):
           \`kubectl -n kubectl-deadlines patch configmap kubectl-deadlines-digests --type merge -p '{\"data\":{\"$TAG\":\"$digest\"}}'\`
 
-          Krew: deadlines.yaml is this release's Krew manifest; it reaches Krew users once it is committed as plugins/deadlines.yaml."
+          Krew: deadlines.yaml is this release's Krew manifest; it reaches Krew users once it is merged into kubernetes-sigs/krew-index."
           gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes "$notes"
